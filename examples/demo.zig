@@ -1,0 +1,344 @@
+const std = @import("std");
+const ziui = @import("ziui");
+const sapp = ziui.sokol.app;
+const sg = ziui.sokol.gfx;
+const sgl = ziui.sokol.gl;
+const sglue = ziui.sokol.glue;
+const slog = ziui.sokol.log;
+
+const canvas = @import("canvas.zig");
+
+const AppState = struct {
+    pass_action: sg.PassAction = .{},
+    ui_ctx: ziui.Context = .{},
+    scene: canvas.SceneRenderer = .{},
+    params: canvas.SceneParams = .{},
+
+    sidebar_width: f32 = 300.0,
+    active_tab: usize = 0,
+    shape_idx: usize = 0,
+    show_tree_stats: bool = true,
+    dragging_orbit: bool = false,
+    rng_state: u64 = 0x5EED_CAFE_1234_5678,
+
+    // Widget showcase state
+    title_buf: [48]u8 = undefined,
+    title_len: usize = 0,
+    check_vsync: bool = true,
+    check_aa: bool = true,
+    check_debug: bool = false,
+    radio_quality: usize = 1,
+    step_subdiv: i32 = 4,
+    seg_mode: usize = 0,
+    preset_idx: usize = 1,
+};
+
+var app_state: AppState = .{};
+
+fn initDefaultTitle() void {
+    const default_title = "ziui Showcase";
+    @memcpy(app_state.title_buf[0..default_title.len], default_title);
+    app_state.title_len = default_title.len;
+}
+
+fn nextRandomFloat(state: *u64) f32 {
+    var x = state.*;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    state.* = x;
+    const val = (x *% 2685821657736338717) >> 40;
+    return @as(f32, @floatFromInt(val)) / @as(f32, @floatFromInt(@as(u64, 1) << 24));
+}
+
+fn backendLabel() []const u8 {
+    return switch (sg.queryBackend()) {
+        .METAL_MACOS => "Metal",
+        .METAL_IOS => "Metal iOS",
+        .GLCORE => "OpenGL",
+        .GLES3 => "GLES3",
+        .D3D11 => "D3D11",
+        .WGPU => "WebGPU",
+        .VULKAN => "Vulkan",
+        else => "Other",
+    };
+}
+
+export fn init() void {
+    sg.setup(.{
+        .environment = sglue.environment(),
+        .logger = .{ .func = slog.func },
+    });
+
+    sgl.setup(.{
+        .max_vertices = 65536,
+        .max_commands = 4096,
+        .logger = .{ .func = slog.func },
+    });
+
+    app_state.pass_action.colors[0] = .{
+        .load_action = .CLEAR,
+        .clear_value = .{ .r = 0.055, .g = 0.067, .b = 0.086, .a = 1.0 },
+    };
+
+    initDefaultTitle();
+    app_state.ui_ctx.setupResources(sapp.dpiScale());
+    app_state.scene.setupPipelines();
+}
+
+export fn frame() void {
+    const dpi = @max(1.0, sapp.dpiScale());
+    const fb_w = sapp.width();
+    const fb_h = sapp.height();
+    const logical_w = sapp.widthf() / dpi;
+    const logical_h = sapp.heightf() / dpi;
+    const dt: f32 = @floatCast(std.math.clamp(sapp.frameDuration(), 0.0, 0.1));
+
+    if (app_state.params.animate and !app_state.dragging_orbit) {
+        app_state.params.yaw += dt * app_state.params.spin_speed;
+        app_state.params.phase += dt * app_state.params.spin_speed;
+    }
+
+    const panel_w = std.math.clamp(app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
+    const splitter_w: f32 = 6.0;
+    const canvas_rect = ziui.Rect{
+        .x = panel_w + splitter_w,
+        .y = 0.0,
+        .w = @max(0.0, logical_w - panel_w - splitter_w),
+        .h = logical_h,
+    };
+
+    const bg = app_state.ui_ctx.theme.canvas_bg;
+    app_state.pass_action.colors[0].clear_value = .{ .r = bg.r, .g = bg.g, .b = bg.b, .a = 1.0 };
+    app_state.ui_ctx.theme.accent = ziui.Color.fromHsv(app_state.params.accent_hue, 0.72, 0.90);
+    app_state.ui_ctx.theme.accent_hover = ziui.Color.fromHsv(app_state.params.accent_hue, 0.62, 0.98);
+
+    // 1) Record 3D scene pass in right viewport first
+    const vp_x: i32 = @intFromFloat(@round(canvas_rect.x * dpi));
+    const vp_w: i32 = @max(0, fb_w - vp_x);
+    app_state.scene.render(vp_x, 0, vp_w, fb_h, app_state.params);
+
+    // 2) Build & render ziui retained-cache tree across full window
+    app_state.ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
+    buildSidebar(&app_state.ui_ctx, panel_w, logical_w, dt, fb_w, fb_h);
+
+    if (app_state.ui_ctx.input.mouse_pressed and
+        !app_state.ui_ctx.isPointerCaptured() and
+        canvas_rect.containsPoint(app_state.ui_ctx.input.mouse_x, app_state.ui_ctx.input.mouse_y))
+    {
+        app_state.dragging_orbit = true;
+    }
+    if (!app_state.ui_ctx.input.mouse_down) {
+        app_state.dragging_orbit = false;
+    }
+    if (app_state.dragging_orbit) {
+        app_state.params.yaw += app_state.ui_ctx.input.mouseDeltaX() * 0.01;
+        app_state.params.pitch = std.math.clamp(
+            app_state.params.pitch + app_state.ui_ctx.input.mouseDeltaY() * 0.01,
+            -1.35,
+            1.35,
+        );
+    }
+
+    renderCanvasOverlay(&app_state.ui_ctx, canvas_rect);
+    app_state.ui_ctx.endFrame();
+
+    // 3) Submit sokol-gfx pass
+    sg.beginPass(.{
+        .action = app_state.pass_action,
+        .swapchain = sglue.swapchain(),
+    });
+    sgl.draw();
+    app_state.ui_ctx.render();
+    sg.endPass();
+    sg.commit();
+}
+
+fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, dt: f32, fb_w: i32, fb_h: i32) void {
+    ctx.beginColumn("sidebar", .{
+        .size_x = .{ .pixels = panel_w },
+        .size_y = .{ .grow = 1.0 },
+        .padding = 14.0,
+        .gap = 8.0,
+        .draw_bg = true,
+    });
+
+    ctx.beginRow("header_row", .{ .size_y = .{ .pixels = 28.0 }, .gap = 8.0 });
+    ctx.label("header", app_state.title_buf[0..app_state.title_len], .title, false);
+    const theme_btn_label: []const u8 = if (ctx.theme_mode == .dark) "Light##theme_toggle" else "Dark##theme_toggle";
+    if (ctx.button(theme_btn_label, false)) {
+        _ = ctx.toggleThemeMode();
+    }
+    ctx.endContainer();
+
+    // Top-level navigation tabs (switching tabs automatically prunes inactive subtree)
+    const tab_names = [_][]const u8{ "Scene", "Widgets" };
+    _ = ctx.tabs("main_tabs", &tab_names, &app_state.active_tab);
+
+    ctx.beginScrollArea("sidebar_scroll", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .grow = 1.0 },
+        .gap = 8.0,
+    });
+    if (app_state.active_tab == 0) {
+        buildSceneTab(ctx, dt, fb_w, fb_h);
+    } else {
+        buildWidgetsTab(ctx);
+    }
+    ctx.endScrollArea();
+
+    ctx.label("footer_hint", "[Space] Pause  [R] Reset", .caption, true);
+    ctx.endContainer();
+
+    _ = ctx.verticalSplitter("main_splitter", &app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
+}
+
+fn buildSceneTab(ctx: *ziui.Context, dt: f32, fb_w: i32, fb_h: i32) void {
+    // Collapsible runtime & retained-tree telemetry
+    _ = ctx.collapsibleHeader("Runtime & Cache", &app_state.show_tree_stats);
+    if (app_state.show_tree_stats) {
+        ctx.beginCard("runtime_card", .{ .pixels = 136.0 });
+        var buf_fps: [24]u8 = undefined;
+        const fps = if (dt > 0.0001) 1.0 / dt else 0.0;
+        ctx.metricRow("Frame Rate", ziui.formatLabel(&buf_fps, "{d:.0} fps", .{fps}, "--"));
+
+        var buf_res: [32]u8 = undefined;
+        ctx.metricRow("Framebuffer", ziui.formatLabel(&buf_res, "{d}x{d}", .{ fb_w, fb_h }, "--"));
+
+        var buf_backend: [40]u8 = undefined;
+        ctx.metricRow("Gfx / Font", ziui.formatLabel(&buf_backend, "{s} / {s}", .{ backendLabel(), ziui.Context.fontBackendName() }, "--"));
+
+        const st = ctx.stats();
+        var buf_nodes: [32]u8 = undefined;
+        ctx.metricRow("Active / Free", ziui.formatLabel(&buf_nodes, "{d} / {d}", .{ st.active_nodes, st.free_list_len }, "--"));
+
+        var buf_hit: [24]u8 = undefined;
+        ctx.metricRow("Text Cache Hit", ziui.formatLabel(&buf_hit, "{d:.0}%", .{st.textCacheHitRate()}, "--"));
+        ctx.endContainer();
+    }
+
+    ctx.section("GEOMETRY");
+    const shapes_labels = [_][]const u8{ "Cube", "Octa", "Pyra" };
+    if (ctx.segmented("shape_seg", &shapes_labels, &app_state.shape_idx)) {
+        const shapes = [_]canvas.ShapeKind{ .cube, .octahedron, .pyramid };
+        app_state.params.shape = shapes[app_state.shape_idx];
+    }
+
+    ctx.section("OPTIONS");
+    _ = ctx.toggle("Animate", &app_state.params.animate);
+    _ = ctx.toggle("Wireframe", &app_state.params.wireframe);
+    _ = ctx.toggle("Floor Grid", &app_state.params.show_grid);
+
+    ctx.section("PARAMETERS");
+    _ = ctx.slider("Spin Speed", &app_state.params.spin_speed, 0.0, 3.0);
+    _ = ctx.slider("Scale", &app_state.params.scale, 0.4, 1.8);
+    _ = ctx.slider("Accent Hue", &app_state.params.accent_hue, 0.0, 360.0);
+
+    ctx.section("CYCLE PHASE");
+    const cycle_frac = @mod(app_state.params.phase, std.math.tau) / std.math.tau;
+    ctx.progressBar("cycle_bar", cycle_frac);
+
+    ctx.beginRow("action_row", .{ .size_y = .{ .pixels = 30.0 }, .gap = 8.0 });
+    if (ctx.button("Reset", false)) {
+        app_state.params = .{};
+        app_state.shape_idx = 0;
+    }
+    if (ctx.button("Random", false)) {
+        const shapes = [_]canvas.ShapeKind{ .cube, .octahedron, .pyramid };
+        const idx: usize = @intFromFloat(nextRandomFloat(&app_state.rng_state) * 3.0);
+        app_state.shape_idx = @min(idx, 2);
+        app_state.params.shape = shapes[app_state.shape_idx];
+        app_state.params.spin_speed = 0.2 + nextRandomFloat(&app_state.rng_state) * 2.4;
+        app_state.params.scale = 0.6 + nextRandomFloat(&app_state.rng_state) * 0.9;
+        app_state.params.accent_hue = nextRandomFloat(&app_state.rng_state) * 360.0;
+    }
+    ctx.endContainer();
+}
+
+fn buildWidgetsTab(ctx: *ziui.Context) void {
+    ctx.section("TEXT INPUT");
+    _ = ctx.textInput("Header Title", &app_state.title_buf, &app_state.title_len);
+
+    ctx.section("BADGES");
+    ctx.beginRow("badge_row", .{ .size_y = .{ .pixels = 20.0 }, .gap = 6.0 });
+    ctx.badge("b_ok", "Ready", .success);
+    ctx.badge("b_acc", "Retained", .accent);
+    ctx.badge("b_warn", "Beta", .warning);
+    ctx.badge("b_err", "0 Err", .danger);
+    ctx.endContainer();
+
+    ctx.section("CHECKBOXES");
+    ctx.beginCard("check_card", .{ .pixels = 108.0 });
+    _ = ctx.checkbox("Enable VSync", &app_state.check_vsync);
+    _ = ctx.checkbox("4x MSAA", &app_state.check_aa);
+    _ = ctx.checkbox("Debug Overlay", &app_state.check_debug);
+    ctx.endContainer();
+
+    ctx.section("RADIO GROUP");
+    ctx.beginCard("radio_card", .{ .pixels = 108.0 });
+    if (ctx.radio("Low Quality", app_state.radio_quality == 0)) app_state.radio_quality = 0;
+    if (ctx.radio("Balanced", app_state.radio_quality == 1)) app_state.radio_quality = 1;
+    if (ctx.radio("Ultra", app_state.radio_quality == 2)) app_state.radio_quality = 2;
+    ctx.endContainer();
+
+    ctx.section("STEPPER & SEGMENTED");
+    _ = ctx.stepperInt("Subdivisions", &app_state.step_subdiv, 1, 16, 1);
+    const modes = [_][]const u8{ "Solid", "Wire", "Points" };
+    _ = ctx.segmented("mode_seg", &modes, &app_state.seg_mode);
+
+    ctx.section("DROPDOWN SELECT");
+    const presets = [_][]const u8{ "1280 x 720 (HD)", "1920 x 1080 (FHD)", "2560 x 1440 (QHD)", "3840 x 2160 (4K)", "Custom" };
+    _ = ctx.select("Resolution Preset", &presets, &app_state.preset_idx);
+}
+
+fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {
+    if (canvas_rect.w < 160.0 or canvas_rect.h < 80.0) return;
+
+    const hint_x = canvas_rect.x + 16.0;
+    const hint_y = canvas_rect.h - 24.0;
+    const text: []const u8 = if (app_state.dragging_orbit)
+        "Orbiting..."
+    else
+        "Drag canvas to orbit  |  [Esc] Quit";
+    ctx.drawOverlayText(.caption, hint_x, hint_y, text, ctx.theme.text_muted);
+}
+
+export fn event(ev_ptr: [*c]const sapp.Event) void {
+    const ev = ev_ptr.*;
+    app_state.ui_ctx.handleSokolEvent(&ev, sapp.dpiScale());
+
+    if (ev.type == .KEY_DOWN and !ev.key_repeat and !app_state.ui_ctx.isKeyboardCaptured()) {
+        switch (ev.key_code) {
+            .SPACE => app_state.params.animate = !app_state.params.animate,
+            .R => {
+                app_state.params = .{};
+                app_state.shape_idx = 0;
+            },
+            .ESCAPE => sapp.requestQuit(),
+            else => {},
+        }
+    }
+}
+
+export fn cleanup() void {
+    app_state.ui_ctx.shutdownResources();
+    sgl.shutdown();
+    sg.shutdown();
+}
+
+pub fn main() void {
+    sapp.run(.{
+        .init_cb = init,
+        .frame_cb = frame,
+        .event_cb = event,
+        .cleanup_cb = cleanup,
+        .width = 1040,
+        .height = 680,
+        .high_dpi = true,
+        .enable_clipboard = true,
+        .sample_count = 4,
+        .window_title = "ziui Demo",
+        .icon = .{ .sokol_default = true },
+        .logger = .{ .func = slog.func },
+    });
+}

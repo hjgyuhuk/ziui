@@ -1,0 +1,28 @@
+const backend = @import("backend.zig");
+
+pub const backend_name: []const u8 = "DirectWrite (stub)";
+
+pub fn queryMetrics(font_size_px: f32, out_metrics: *backend.Metrics) bool {
+    _ = font_size_px;
+    out_metrics.* = .{};
+    return false;
+}
+
+pub fn rasterizeGlyph(
+    font_size_px: f32,
+    codepoint: u21,
+    max_w: i32,
+    max_h: i32,
+    out_gray_pixels: []u8,
+    out_info: *backend.GlyphBitmapInfo,
+) bool {
+    _ = font_size_px;
+    _ = codepoint;
+    _ = max_w;
+    _ = max_h;
+    @memset(out_gray_pixels, 0);
+    out_info.* = .{};
+    return false;
+}
+
+pub fn shutdown() void {}

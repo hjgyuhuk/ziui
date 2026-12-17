@@ -1,0 +1,12 @@
+# Zig build artifacts and caches
+.zig-cache/
+zig-out/
+zig-pkg/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

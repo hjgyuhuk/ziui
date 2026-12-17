@@ -1,0 +1,25 @@
+.{
+    .name = .ziui,
+    .version = "0.1.0",
+    .fingerprint = 0x4e63b04f2de1b9b,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .sokol = .{
+            .url = "git+https://github.com/floooh/sokol-zig#f6cc3fb80b4b98d0d13d3568343aaebfcd7ccc6b",
+            .hash = "sokol-0.1.0-pb1HK89ZRAB15ZL-2BwH-95qW_S3SElcrMoaNnTJl9K6",
+        },
+        .zigimg = .{
+            .url = "git+https://github.com/zigimg/zigimg.git#7bc6e14b9af263ba28b6ff9cc02c1bc456363bd3",
+            .hash = "zigimg-0.1.0-8_eo2k2sGAA2W-wzlu9NVeIXOhzDrOde9ZiRoHsv15FN",
+            .lazy = true,
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "README.md",
+        "README_ZH.md",
+        "src",
+        "examples",
+    },
+}

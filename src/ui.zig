@@ -1,0 +1,418 @@
+const std = @import("std");
+const sokol = @import("sokol");
+const sapp = sokol.app;
+const sg = sokol.gfx;
+
+pub const style = @import("style.zig");
+pub const input = @import("input.zig");
+pub const ui_tree = @import("ui_tree.zig");
+const ui_render = @import("ui_render.zig");
+const font_atlas = @import("font_atlas.zig");
+const renderer2d = @import("renderer2d.zig");
+const platform = @import("platform/platform.zig");
+
+pub const widgets = struct {
+    pub const layout = @import("widgets/layout.zig");
+    pub const display = @import("widgets/display.zig");
+    pub const controls = @import("widgets/controls.zig");
+    pub const select = @import("widgets/select.zig");
+    pub const text_input = @import("widgets/text_input.zig");
+};
+
+pub const Color = style.Color;
+pub const Theme = style.Theme;
+pub const ThemeMode = style.ThemeMode;
+pub const ContainerOpts = style.ContainerOpts;
+pub const InputState = input.InputState;
+pub const Rect = ui_tree.Rect;
+pub const Axis = ui_tree.Axis;
+pub const SizeSpec = ui_tree.SizeSpec;
+pub const TextStyle = ui_tree.TextStyle;
+pub const Tone = ui_tree.Tone;
+pub const Signal = ui_tree.Signal;
+pub const FrameStats = ui_tree.FrameStats;
+
+pub const formatLabel = style.formatLabel;
+pub const normalizeRange = style.normalizeRange;
+pub const lerp = style.lerp;
+
+const OverlayTextCmd = struct {
+    text_style: TextStyle = .caption,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    color: Color = Color.fromHex(0xFFFFFF, 1.0),
+    len: u8 = 0,
+    buf: [96]u8 = undefined,
+};
+
+pub const UiContext = struct {
+    theme_mode: ThemeMode = .dark,
+    theme: Theme = Theme.dark(),
+    input: InputState = .{},
+    tree: ui_tree.UiTree = .{},
+
+    fb_w: i32 = 960,
+    fb_h: i32 = 600,
+    dpi_scale: f32 = 1.0,
+    logical_w: f32 = 960.0,
+    logical_h: f32 = 600.0,
+    dt: f32 = 1.0 / 60.0,
+    blink_time: f32 = 0.0,
+
+    active_key: u64 = 0,
+    hot_key: u64 = 0,
+    focused_key: u64 = 0,
+    focus_claimed_this_frame: bool = false,
+    ime_caret_valid: bool = false,
+    ime_caret_x: f32 = 0.0,
+    ime_caret_y: f32 = 0.0,
+    ime_caret_h: f32 = 20.0,
+
+    // Hit-test clip stack (paired with beginScrollArea / endScrollArea)
+    clip_stack: [16]Rect = @splat(.{}),
+    clip_depth: usize = 0,
+    clip_overflow: usize = 0,
+
+    // Single active Popup/Overlay layer (blocks underlying widgets & draws on top)
+    open_popup_key: u64 = 0,
+    popup_rect: Rect = .{},
+    popup_opened_this_frame: bool = false,
+    popup_dismissed_this_frame: bool = false,
+    popup_menu: widgets.select.PopupMenuCmd = .{},
+    tooltip_cmd: widgets.display.TooltipCmd = .{},
+
+    overlays: [8]OverlayTextCmd = @splat(.{}),
+    overlay_count: usize = 0,
+
+    renderer: renderer2d.Renderer2D = .{},
+    font_atlas: font_atlas.FontAtlas = .{},
+
+    pub fn setupResources(self: *UiContext, dpi_scale: f32) void {
+        _ = self.renderer.setup();
+        _ = self.font_atlas.setup(.{ 15.0, 13.0, 11.0 }, dpi_scale);
+    }
+
+    pub fn shutdownResources(self: *UiContext) void {
+        platform.shutdown();
+        self.font_atlas.shutdown();
+        self.renderer.shutdown();
+    }
+
+    pub fn setThemeMode(self: *UiContext, mode: ThemeMode) void {
+        self.theme_mode = mode;
+        self.theme = Theme.forMode(mode);
+    }
+
+    pub fn toggleThemeMode(self: *UiContext) ThemeMode {
+        const next: ThemeMode = if (self.theme_mode == .dark) .light else .dark;
+        self.setThemeMode(next);
+        return next;
+    }
+
+    pub fn measureStyleText(self: *UiContext, text_style: TextStyle, text: []const u8) f32 {
+        return self.font_atlas.measureWidth(ui_render.slotForStyle(text_style), text);
+    }
+
+    pub fn beginFrame(self: *UiContext, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void {
+        self.fb_w = @max(1, fb_w);
+        self.fb_h = @max(1, fb_h);
+        self.logical_w = @max(1.0, logical_w);
+        self.logical_h = @max(1.0, logical_h);
+        self.dpi_scale = @as(f32, @floatFromInt(self.fb_w)) / self.logical_w;
+        if (self.font_atlas.beginFrame() or self.font_atlas.setDpiScale(self.dpi_scale)) {
+            self.tree.invalidateTextCache();
+        }
+        self.dt = dt;
+        self.blink_time += dt;
+        self.hot_key = 0;
+        self.focus_claimed_this_frame = false;
+        self.ime_caret_valid = false;
+        self.popup_opened_this_frame = false;
+        self.popup_dismissed_this_frame = false;
+        self.popup_menu.active = false;
+        self.tooltip_cmd.active = false;
+        self.overlay_count = 0;
+
+        self.clip_stack[0] = .{ .x = 0.0, .y = 0.0, .w = self.logical_w, .h = self.logical_h };
+        self.clip_depth = 1;
+        self.clip_overflow = 0;
+
+        self.input.pollNativeIme();
+        self.tree.beginFrame(.{ .x = 0.0, .y = 0.0, .w = self.logical_w, .h = self.logical_h });
+        self.renderer.beginFrame(self.fb_w, self.fb_h, self.logical_w, self.logical_h);
+    }
+
+    /// Runs layout -> auto-prune -> builds 2D draw batches -> draws overlays on top -> uploads GPU buffers.
+    pub fn endFrame(self: *UiContext) void {
+        if (self.input.mouse_pressed and !self.focus_claimed_this_frame) {
+            self.focused_key = 0;
+        }
+
+        platform.setImeActive(
+            self.focused_key != 0 and self.ime_caret_valid,
+            self.ime_caret_x,
+            self.ime_caret_y,
+            self.ime_caret_h,
+        );
+
+        self.tree.layoutTree();
+        self.tree.pruneStaleNodes();
+
+        ui_render.renderTree(
+            &self.tree,
+            &self.theme,
+            &self.font_atlas,
+            &self.renderer,
+            self.dpi_scale,
+            self.blink_time,
+            self.input.preeditSlice(),
+        );
+
+        // Emit queued overlay texts & active popup AFTER UI tree so overlays render on top
+        for (self.overlays[0..self.overlay_count]) |ov| {
+            self.renderer.pushText(&self.font_atlas, ui_render.slotForStyle(ov.text_style), ov.x, ov.y, ov.buf[0..ov.len], ov.color.r, ov.color.g, ov.color.b, ov.color.a);
+        }
+        if (self.popup_menu.active) {
+            ui_render.renderPopupMenu(&self.popup_menu, &self.theme, &self.font_atlas, &self.renderer, self.dpi_scale);
+        } else {
+            if (self.open_popup_key != 0 and !self.popup_opened_this_frame) {
+                self.open_popup_key = 0;
+                self.popup_rect = .{};
+            }
+            if (self.tooltip_cmd.active) {
+                ui_render.renderTooltip(&self.tooltip_cmd, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
+            }
+        }
+
+        self.renderer.upload(&self.font_atlas);
+
+        if (!self.input.mouse_down) {
+            self.active_key = 0;
+        }
+        self.input.endFrame();
+    }
+
+    /// Submits batched 2D UI draw calls (call INSIDE sg.beginPass .. sg.endPass).
+    pub fn render(self: *UiContext) void {
+        self.renderer.render(&self.font_atlas);
+    }
+
+    pub fn pushHitClip(self: *UiContext, rect: Rect) void {
+        const current = self.currentHitClip();
+        const clipped = current.intersect(rect);
+        if (self.clip_depth < self.clip_stack.len) {
+            self.clip_stack[self.clip_depth] = clipped;
+            self.clip_depth += 1;
+        } else {
+            self.clip_overflow += 1;
+        }
+    }
+
+    pub fn popHitClip(self: *UiContext) void {
+        if (self.clip_overflow > 0) {
+            self.clip_overflow -= 1;
+            return;
+        }
+        if (self.clip_depth > 1) {
+            self.clip_depth -= 1;
+        }
+    }
+
+    pub fn currentHitClip(self: *const UiContext) Rect {
+        if (self.clip_depth == 0) {
+            return .{ .x = 0.0, .y = 0.0, .w = self.logical_w, .h = self.logical_h };
+        }
+        return self.clip_stack[self.clip_depth - 1];
+    }
+
+    pub fn isPointInsideOpenPopup(self: *const UiContext, x: f32, y: f32) bool {
+        return self.open_popup_key != 0 and self.popup_rect.containsPoint(x, y);
+    }
+
+    pub fn isPointerCaptured(self: *const UiContext) bool {
+        return self.active_key != 0 or self.hot_key != 0 or
+            self.open_popup_key != 0 or self.popup_dismissed_this_frame;
+    }
+
+    pub fn isKeyboardCaptured(self: *const UiContext) bool {
+        return self.focused_key != 0 or self.open_popup_key != 0 or self.popup_dismissed_this_frame;
+    }
+
+    pub fn hasPendingImeActivity() bool {
+        return platform.hasPendingImeActivity();
+    }
+
+    /// Returns true if an atlas reset occurred mid-frame and demand-driven hosts should redraw one more frame.
+    pub fn needsRedraw(self: *const UiContext) bool {
+        return self.font_atlas.was_reset_this_frame;
+    }
+
+    pub fn stats(self: *const UiContext) FrameStats {
+        return self.tree.prev_stats;
+    }
+
+    pub fn fontBackendName() []const u8 {
+        return font_atlas.backend_name;
+    }
+
+    pub fn handleSokolEvent(self: *UiContext, ev: *const sapp.Event, dpi_scale: f32) void {
+        self.input.handleSokolEvent(ev, dpi_scale);
+    }
+
+    /// Queues overlay text to render on top of the UI tree during endFrame().
+    pub fn drawOverlayText(self: *UiContext, text_style: TextStyle, px: f32, py: f32, text: []const u8, color: Color) void {
+        if (self.overlay_count >= self.overlays.len or text.len == 0) return;
+        var cmd = &self.overlays[self.overlay_count];
+        const n = input.clampToUtf8Boundary(text, cmd.buf.len);
+        @memcpy(cmd.buf[0..n], text[0..n]);
+        cmd.text_style = text_style;
+        cmd.x = px;
+        cmd.y = py;
+        cmd.color = color;
+        cmd.len = @intCast(n);
+        self.overlay_count += 1;
+    }
+
+    pub fn interactWithNode(self: *UiContext, idx: ui_tree.NodeIdx, custom_hit: ?Rect) Signal {
+        if (idx == ui_tree.null_node) return .{};
+        var node = &self.tree.nodes[idx];
+
+        const can_hit = node.hasLayoutFromPrevFrame(self.tree.frame_idx);
+        const raw_hit = custom_hit orelse node.rect;
+        const clipped_hit = raw_hit.intersect(self.currentHitClip());
+        // When a popup is open, block all underlying widgets so clicking outside only dismisses the popup
+        const blocked_by_popup = self.popup_dismissed_this_frame or
+            (self.open_popup_key != 0 and self.open_popup_key != node.key);
+        const hovered = can_hit and !blocked_by_popup and !clipped_hit.isEmpty() and
+            clipped_hit.containsPoint(self.input.mouse_x, self.input.mouse_y);
+
+        if (hovered and (self.active_key == 0 or self.active_key == node.key)) {
+            self.hot_key = node.key;
+        }
+        if (hovered and self.input.mouse_pressed) {
+            self.active_key = node.key;
+        }
+
+        const is_active = (self.active_key == node.key);
+        const dragging = is_active and self.input.mouse_down;
+        const clicked = is_active and self.input.mouse_released and hovered;
+
+        const rate = 1.0 - @exp(-18.0 * self.dt);
+        const hover_target: f32 = if (hovered or dragging) 1.0 else 0.0;
+        const active_target: f32 = if (dragging) 1.0 else 0.0;
+        node.hover_t = lerp(node.hover_t, hover_target, rate);
+        node.active_t = lerp(node.active_t, active_target, rate);
+
+        return .{
+            .hovered = hovered,
+            .pressed = is_active and self.input.mouse_pressed,
+            .released = is_active and self.input.mouse_released,
+            .clicked = clicked,
+            .dragging = dragging,
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // Widget Delegates (implementations live under src/widgets/)
+    // -------------------------------------------------------------------------
+
+    pub fn beginColumn(self: *UiContext, id: []const u8, opts: ContainerOpts) void {
+        widgets.layout.beginColumn(self, id, opts);
+    }
+    pub fn beginRow(self: *UiContext, id: []const u8, opts: ContainerOpts) void {
+        widgets.layout.beginRow(self, id, opts);
+    }
+    pub fn beginCard(self: *UiContext, id: []const u8, size_y: SizeSpec) void {
+        widgets.layout.beginCard(self, id, size_y);
+    }
+    pub fn beginScrollArea(self: *UiContext, id: []const u8, opts: ContainerOpts) void {
+        widgets.layout.beginScrollArea(self, id, opts);
+    }
+    pub fn endScrollArea(self: *UiContext) void {
+        widgets.layout.endScrollArea(self);
+    }
+    pub fn endContainer(self: *UiContext) void {
+        widgets.layout.endContainer(self);
+    }
+    pub fn verticalSplitter(self: *UiContext, id: []const u8, left_width: *f32, min_w: f32, max_w: f32) bool {
+        return widgets.layout.verticalSplitter(self, id, left_width, min_w, max_w);
+    }
+    pub fn spacer(self: *UiContext, id: []const u8, size_y: SizeSpec) void {
+        widgets.layout.spacer(self, id, size_y);
+    }
+    pub fn separator(self: *UiContext, id: []const u8) void {
+        widgets.layout.separator(self, id);
+    }
+
+    pub fn label(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+        widgets.display.label(self, id_with_salt, text, text_style, muted);
+    }
+    pub fn section(self: *UiContext, title: []const u8) void {
+        widgets.display.section(self, title);
+    }
+    pub fn metricRow(self: *UiContext, label_text: []const u8, value_text: []const u8) void {
+        widgets.display.metricRow(self, label_text, value_text);
+    }
+    pub fn progressBar(self: *UiContext, id: []const u8, fraction: f32) void {
+        widgets.display.progressBar(self, id, fraction);
+    }
+    pub fn badge(self: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
+        widgets.display.badge(self, id_with_salt, text, tone);
+    }
+    pub fn image(self: *UiContext, id: []const u8, view: sg.View, sampler: sg.Sampler, size_x: SizeSpec, size_y: SizeSpec, bordered: bool) void {
+        widgets.display.image(self, id, view, sampler, size_x, size_y, bordered);
+    }
+    pub fn tooltip(self: *UiContext, text: []const u8) void {
+        widgets.display.tooltip(self, text);
+    }
+
+    pub fn button(self: *UiContext, label_with_salt: []const u8, selected: bool) bool {
+        return widgets.controls.button(self, label_with_salt, selected);
+    }
+    pub fn toggle(self: *UiContext, label_with_salt: []const u8, value: *bool) bool {
+        return widgets.controls.toggle(self, label_with_salt, value);
+    }
+    pub fn checkbox(self: *UiContext, label_with_salt: []const u8, checked: *bool) bool {
+        return widgets.controls.checkbox(self, label_with_salt, checked);
+    }
+    pub fn radio(self: *UiContext, label_with_salt: []const u8, selected: bool) bool {
+        return widgets.controls.radio(self, label_with_salt, selected);
+    }
+    pub fn tabs(self: *UiContext, id: []const u8, labels: []const []const u8, active_idx: *usize) bool {
+        return widgets.controls.tabs(self, id, labels, active_idx);
+    }
+    pub fn segmented(self: *UiContext, id: []const u8, labels: []const []const u8, active_idx: *usize) bool {
+        return widgets.controls.segmented(self, id, labels, active_idx);
+    }
+    pub fn collapsibleHeader(self: *UiContext, label_with_salt: []const u8, expanded: *bool) bool {
+        return widgets.controls.collapsibleHeader(self, label_with_salt, expanded);
+    }
+    pub fn stepperInt(self: *UiContext, label_with_salt: []const u8, value: *i32, min_val: i32, max_val: i32, step: i32) bool {
+        return widgets.controls.stepperInt(self, label_with_salt, value, min_val, max_val, step);
+    }
+    pub fn slider(self: *UiContext, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool {
+        return widgets.controls.slider(self, label_with_salt, value, min_val, max_val);
+    }
+    pub fn select(self: *UiContext, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool {
+        return widgets.select.select(self, label_with_salt, items, active_idx);
+    }
+    pub fn textInput(self: *UiContext, label_with_salt: []const u8, buf: []u8, len: *usize) bool {
+        return widgets.text_input.textInput(self, label_with_salt, buf, len);
+    }
+};
+
+test "Rect.containsPoint checks inclusive bounds" {
+    const r = Rect{ .x = 10, .y = 20, .w = 100, .h = 40 };
+    try std.testing.expect(r.containsPoint(10, 20));
+    try std.testing.expect(r.containsPoint(110, 60));
+    try std.testing.expect(r.containsPoint(50, 35));
+    try std.testing.expect(!r.containsPoint(9.9, 30));
+    try std.testing.expect(!r.containsPoint(110.1, 30));
+}
+
+test {
+    _ = style;
+    _ = input;
+    _ = font_atlas;
+    _ = ui_tree;
+}

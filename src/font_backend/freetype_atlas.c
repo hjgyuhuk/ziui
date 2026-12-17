@@ -1,0 +1,222 @@
+#include <fontconfig/fontconfig.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct ZiuiGlyphBitmapInfo {
+    int32_t width;
+    int32_t height;
+    float bearing_x_px;
+    float bearing_y_px;
+    float advance_x_px;
+} ZiuiGlyphBitmapInfo;
+
+typedef struct ZiuiMetrics {
+    float ascent_px;
+    float descent_px;
+    float cap_height_px;
+} ZiuiMetrics;
+
+#define ZIUI_FT_FACE_CACHE_CAP 16
+
+typedef struct CachedFace {
+    char path[512];
+    FT_Face face;
+} CachedFace;
+
+static FT_Library g_ft = NULL;
+static bool g_fc_inited = false;
+static CachedFace g_faces[ZIUI_FT_FACE_CACHE_CAP];
+static int32_t g_face_count = 0;
+static char g_default_font_path[512];
+static bool g_default_font_resolved = false;
+
+static bool ensure_ft(void) {
+    if (g_ft) return true;
+    return FT_Init_FreeType(&g_ft) == 0;
+}
+
+static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path, size_t out_cap) {
+    if (codepoint == 0 && g_default_font_resolved) {
+        snprintf(out_path, out_cap, "%s", g_default_font_path);
+        return true;
+    }
+
+    if (!g_fc_inited) {
+        g_fc_inited = FcInit() != 0;
+    }
+    if (g_fc_inited) {
+        FcPattern *pattern = FcNameParse((const FcChar8 *)"sans-serif");
+        if (pattern) {
+            if (codepoint != 0) {
+                FcCharSet *cs = FcCharSetCreate();
+                FcCharSetAddChar(cs, (FcChar32)codepoint);
+                FcPatternAddCharSet(pattern, FC_CHARSET, cs);
+                FcCharSetDestroy(cs);
+            }
+            FcConfigSubstitute(NULL, pattern, FcMatchPattern);
+            FcDefaultSubstitute(pattern);
+            FcResult result = FcResultNoMatch;
+            FcPattern *match = FcFontMatch(NULL, pattern, &result);
+            if (match) {
+                FcChar8 *file = NULL;
+                if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
+                    snprintf(out_path, out_cap, "%s", (const char *)file);
+                    if (codepoint == 0) {
+                        snprintf(g_default_font_path, sizeof(g_default_font_path), "%s", (const char *)file);
+                        g_default_font_resolved = true;
+                    }
+                    FcPatternDestroy(match);
+                    FcPatternDestroy(pattern);
+                    return true;
+                }
+                FcPatternDestroy(match);
+            }
+            FcPatternDestroy(pattern);
+        }
+    }
+
+    static const char *fallbacks[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    };
+    for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); ++i) {
+        FILE *f = fopen(fallbacks[i], "rb");
+        if (f) {
+            fclose(f);
+            snprintf(out_path, out_cap, "%s", fallbacks[i]);
+            if (codepoint == 0) {
+                snprintf(g_default_font_path, sizeof(g_default_font_path), "%s", fallbacks[i]);
+                g_default_font_resolved = true;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static FT_Face get_cached_face(const char *path) {
+    if (!ensure_ft() || !path || path[0] == '\0') return NULL;
+    for (int32_t i = 0; i < g_face_count; ++i) {
+        if (strcmp(g_faces[i].path, path) == 0) {
+            return g_faces[i].face;
+        }
+    }
+
+    FT_Face face = NULL;
+    if (FT_New_Face(g_ft, path, 0, &face) != 0) return NULL;
+
+    if (g_face_count < ZIUI_FT_FACE_CACHE_CAP) {
+        snprintf(g_faces[g_face_count].path, sizeof(g_faces[g_face_count].path), "%s", path);
+        g_faces[g_face_count].face = face;
+        g_face_count++;
+    } else {
+        FT_Done_Face(g_faces[0].face);
+        memmove(&g_faces[0], &g_faces[1], sizeof(CachedFace) * (ZIUI_FT_FACE_CACHE_CAP - 1));
+        snprintf(g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].path, sizeof(g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].path), "%s", path);
+        g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].face = face;
+    }
+    return face;
+}
+
+void ziui_freetype_shutdown(void) {
+    for (int32_t i = 0; i < g_face_count; ++i) {
+        if (g_faces[i].face) {
+            FT_Done_Face(g_faces[i].face);
+            g_faces[i].face = NULL;
+        }
+    }
+    g_face_count = 0;
+    g_default_font_resolved = false;
+    if (g_ft) {
+        FT_Done_FreeType(g_ft);
+        g_ft = NULL;
+    }
+}
+
+bool ziui_freetype_query_metrics(float font_size_px, ZiuiMetrics *out_metrics) {
+    if (!out_metrics || font_size_px <= 0.0f) return false;
+
+    char font_path[512];
+    if (!resolve_linux_font_for_codepoint(0, font_path, sizeof(font_path))) return false;
+    FT_Face face = get_cached_face(font_path);
+    if (!face) return false;
+
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lroundf(font_size_px));
+    const float ascent = (float)face->size->metrics.ascender / 64.0f;
+    const float descent = -(float)face->size->metrics.descender / 64.0f;
+    out_metrics->ascent_px = ascent;
+    out_metrics->descent_px = descent;
+    out_metrics->cap_height_px = ascent * 0.72f;
+
+    if (FT_Load_Char(face, 'H', FT_LOAD_DEFAULT) == 0) {
+        const float h_height = (float)face->glyph->metrics.height / 64.0f;
+        if (h_height > 0.0f) {
+            out_metrics->cap_height_px = h_height;
+        }
+    }
+    return true;
+}
+
+bool ziui_freetype_rasterize_glyph(
+    float font_size_px,
+    uint32_t codepoint,
+    int32_t max_w,
+    int32_t max_h,
+    uint8_t *out_gray_pixels,
+    ZiuiGlyphBitmapInfo *out_info
+) {
+    if (!out_gray_pixels || !out_info || max_w <= 0 || max_h <= 0 || font_size_px <= 0.0f) {
+        return false;
+    }
+    memset(out_info, 0, sizeof(ZiuiGlyphBitmapInfo));
+
+    char font_path[512];
+    FT_Face face = NULL;
+
+    // Fast path: try default sans-serif face first (avoids Fontconfig query for ASCII/Latin)
+    if (resolve_linux_font_for_codepoint(0, font_path, sizeof(font_path))) {
+        FT_Face def_face = get_cached_face(font_path);
+        if (def_face && FT_Get_Char_Index(def_face, (FT_ULong)codepoint) != 0) {
+            face = def_face;
+        }
+    }
+    if (!face) {
+        if (!resolve_linux_font_for_codepoint(codepoint, font_path, sizeof(font_path))) {
+            return false;
+        }
+        face = get_cached_face(font_path);
+        if (!face) return false;
+    }
+
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lroundf(font_size_px));
+    if (FT_Load_Char(face, (FT_ULong)codepoint, FT_LOAD_RENDER) != 0) {
+        return false;
+    }
+
+    FT_GlyphSlot slot = face->glyph;
+    FT_Bitmap *bmp = &slot->bitmap;
+    out_info->advance_x_px = (float)slot->advance.x / 64.0f;
+
+    const int32_t gw = (int32_t)bmp->width;
+    const int32_t gh = (int32_t)bmp->rows;
+    if (gw > 0 && gh > 0 && bmp->buffer) {
+        if (gw > max_w || gh > max_h) return false;
+        for (int32_t row = 0; row < gh; ++row) {
+            const uint8_t *src = bmp->buffer + (size_t)row * (size_t)bmp->pitch;
+            uint8_t *dst = out_gray_pixels + (size_t)row * (size_t)gw;
+            memcpy(dst, src, (size_t)gw);
+        }
+        out_info->width = gw;
+        out_info->height = gh;
+        out_info->bearing_x_px = (float)slot->bitmap_left;
+        out_info->bearing_y_px = (float)slot->bitmap_top;
+    }
+    return true;
+}

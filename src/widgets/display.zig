@@ -1,0 +1,119 @@
+const std = @import("std");
+const sokol = @import("sokol");
+const sg = sokol.gfx;
+const ui = @import("../ui.zig");
+const ui_tree = @import("../ui_tree.zig");
+const input = @import("../input.zig");
+
+const UiContext = ui.UiContext;
+const SizeSpec = ui_tree.SizeSpec;
+const TextStyle = ui_tree.TextStyle;
+const Tone = ui_tree.Tone;
+
+pub const TooltipCmd = struct {
+    active: bool = false,
+    anchor_x: f32 = 0.0,
+    anchor_y: f32 = 0.0,
+    len: u8 = 0,
+    buf: [96]u8 = undefined,
+
+    pub fn slice(self: *const TooltipCmd) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+pub fn label(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+    const h: f32 = switch (text_style) {
+        .title => 22.0,
+        .body => 18.0,
+        .caption => 15.0,
+    };
+    const idx = ctx.tree.acquireNode(id_with_salt, .{
+        .kind = .label,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = h },
+        .text_style = text_style,
+        .muted_text = muted,
+    });
+    ctx.tree.syncTextCache(idx, text, text_style, ctx, UiContext.measureStyleText);
+}
+
+pub fn section(ctx: *UiContext, title: []const u8) void {
+    label(ctx, title, ui_tree.visibleLabel(title), .caption, true);
+}
+
+pub fn metricRow(ctx: *UiContext, label_text: []const u8, value_text: []const u8) void {
+    const idx = ctx.tree.acquireNode(label_text, .{
+        .kind = .metric_row,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 17.0 },
+        .text_style = .body,
+    });
+    ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_text), .body, ctx, UiContext.measureStyleText);
+    ctx.tree.syncValueCache(idx, value_text, .body, ctx, UiContext.measureStyleText);
+}
+
+pub fn progressBar(ctx: *UiContext, id: []const u8, fraction: f32) void {
+    _ = ctx.tree.acquireNode(id, .{
+        .kind = .progress_bar,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 10.0 },
+        .fraction = std.math.clamp(fraction, 0.0, 1.0),
+    });
+}
+
+pub fn badge(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
+    const idx = ctx.tree.acquireNode(id_with_salt, .{
+        .kind = .badge,
+        .size_x = .{ .pixels = 16.0 },
+        .size_y = .{ .pixels = 20.0 },
+        .text_style = .caption,
+        .tone = tone,
+    });
+    ctx.tree.syncTextCache(idx, text, .caption, ctx, UiContext.measureStyleText);
+    if (idx != ui_tree.null_node) {
+        ctx.tree.nodes[idx].spec.size_x = .{ .pixels = ctx.tree.nodes[idx].cached_text_w + 16.0 };
+    }
+}
+
+/// Embedded RGBA8 texture widget (for thumbnails, icons, or custom previews).
+pub fn image(
+    ctx: *UiContext,
+    id: []const u8,
+    view: sg.View,
+    sampler: sg.Sampler,
+    size_x: SizeSpec,
+    size_y: SizeSpec,
+    bordered: bool,
+) void {
+    const idx = ctx.tree.acquireNode(id, .{
+        .kind = .image_box,
+        .size_x = size_x,
+        .size_y = size_y,
+        .draw_border = bordered,
+    });
+    if (idx != ui_tree.null_node) {
+        ctx.tree.nodes[idx].img_view_id = view.id;
+        ctx.tree.nodes[idx].img_sampler_id = sampler.id;
+    }
+}
+
+/// Attaches a floating tooltip to the immediately preceding widget when hovered.
+pub fn tooltip(ctx: *UiContext, text: []const u8) void {
+    if (text.len == 0 or ctx.active_key != 0 or ctx.open_popup_key != 0 or ctx.popup_dismissed_this_frame) return;
+    const idx = ctx.tree.last_acquired;
+    if (idx == ui_tree.null_node) return;
+    const node = &ctx.tree.nodes[idx];
+    if (!node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) return;
+
+    const visible = node.rect.intersect(ctx.currentHitClip());
+    if (visible.isEmpty() or !visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) return;
+
+    const n = input.clampToUtf8Boundary(text, ctx.tooltip_cmd.buf.len);
+    if (n == 0) return;
+    @memcpy(ctx.tooltip_cmd.buf[0..n], text[0..n]);
+    ctx.tooltip_cmd.len = @intCast(n);
+    ctx.tooltip_cmd.anchor_x = ctx.input.mouse_x;
+    ctx.tooltip_cmd.anchor_y = ctx.input.mouse_y;
+    ctx.tooltip_cmd.active = true;
+}

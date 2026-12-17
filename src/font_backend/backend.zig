@@ -1,0 +1,57 @@
+const builtin = @import("builtin");
+
+pub const Glyph = extern struct {
+    u0: f32 = 0.0,
+    v0: f32 = 0.0,
+    u1: f32 = 0.0,
+    v1: f32 = 0.0,
+    width_px: f32 = 0.0,
+    height_px: f32 = 0.0,
+    bearing_x_px: f32 = 0.0,
+    bearing_y_px: f32 = 0.0,
+    advance_x_px: f32 = 0.0,
+};
+
+pub const GlyphBitmapInfo = extern struct {
+    width: i32 = 0,
+    height: i32 = 0,
+    bearing_x_px: f32 = 0.0,
+    bearing_y_px: f32 = 0.0,
+    advance_x_px: f32 = 0.0,
+};
+
+pub const Metrics = extern struct {
+    ascent_px: f32 = 0.0,
+    descent_px: f32 = 0.0,
+    cap_height_px: f32 = 0.0,
+};
+
+const impl = switch (builtin.os.tag) {
+    .macos => @import("macos.zig"),
+    .linux => @import("linux.zig"),
+    .windows => @import("windows.zig"),
+    else => @compileError("ziui: unsupported target OS for font backend"),
+};
+
+pub const backend_name: []const u8 = impl.backend_name;
+
+pub fn queryMetrics(font_size_px: f32, out_metrics: *Metrics) bool {
+    return impl.queryMetrics(font_size_px, out_metrics);
+}
+
+pub fn rasterizeGlyph(
+    font_size_px: f32,
+    codepoint: u21,
+    max_w: i32,
+    max_h: i32,
+    out_gray_pixels: []u8,
+    out_info: *GlyphBitmapInfo,
+) bool {
+    const required: usize = @intCast(@max(0, max_w) * @max(0, max_h));
+    if (out_gray_pixels.len < required) return false;
+    return impl.rasterizeGlyph(font_size_px, codepoint, max_w, max_h, out_gray_pixels, out_info);
+}
+
+pub fn shutdown() void {
+    impl.shutdown();
+}
