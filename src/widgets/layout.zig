@@ -85,6 +85,9 @@ pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) voi
             node.scroll_y = std.math.clamp(node.scroll_y - ctx.input.scroll_y * 28.0, 0.0, max_scroll);
             ctx.input.scroll_y = 0.0;
         }
+        if (can_hit and node.hasVerticalScrollbar()) {
+            clip_rect.w = @max(0.0, clip_rect.w - ui_tree.scrollbar_gutter);
+        }
     }
 
     ctx.pushHitClip(clip_rect);

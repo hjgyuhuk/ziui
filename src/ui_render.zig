@@ -401,10 +401,12 @@ fn renderNode(
         },
     }
 
+    const has_scrollbar = node.hasVerticalScrollbar();
     if (node.spec.clip_scroll) {
+        const clip_w = if (has_scrollbar) @max(0.0, rect.w - ui_tree.scrollbar_gutter) else rect.w;
         const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor(rect.x * dpi_scale))));
         const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor(rect.y * dpi_scale))));
-        const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil(rect.w * dpi_scale))));
+        const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil(clip_w * dpi_scale))));
         const sc_h: i32 = @max(0, @as(i32, @intFromFloat(@ceil(rect.h * dpi_scale))));
         renderer.pushScissor(.{ .x = sc_x, .y = sc_y, .w = sc_w, .h = sc_h });
     }
@@ -417,9 +419,9 @@ fn renderNode(
     if (node.spec.clip_scroll) {
         renderer.popScissor();
 
-        // Draw minimal 4px scrollbar when content overflows
-        const inner_h = @max(0.0, rect.h - node.spec.padding * 2.0);
-        if (node.content_h > inner_h + 1.0 and inner_h > 16.0) {
+        // Draw minimal 4px scrollbar inside the reserved right gutter
+        if (has_scrollbar) {
+            const inner_h = @max(0.0, rect.h - node.spec.padding * 2.0);
             const bar_w: f32 = 4.0;
             const track_x = rect.x + rect.w - bar_w - 2.0;
             const track_y = rect.y + 4.0;

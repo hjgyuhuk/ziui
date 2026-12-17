@@ -6,6 +6,7 @@ pub const max_nodes: usize = 512;
 pub const max_parent_depth: usize = 32;
 pub const max_label_bytes: usize = 64;
 pub const max_value_bytes: usize = 256;
+pub const scrollbar_gutter: f32 = 10.0; // 4px thumb + 2px right margin + 4px content gap
 
 pub const Rect = struct {
     x: f32 = 0.0,
@@ -171,6 +172,12 @@ pub const UiNode = struct {
 
     pub fn hasLayoutFromPrevFrame(self: *const UiNode, current_frame: u64) bool {
         return self.first_touched_frame < current_frame;
+    }
+
+    pub fn hasVerticalScrollbar(self: *const UiNode) bool {
+        if (!self.spec.clip_scroll or self.spec.axis != .vertical) return false;
+        const inner_h = @max(0.0, self.rect.h - self.spec.padding * 2.0);
+        return self.content_h > inner_h + 1.0 and inner_h > 16.0;
     }
 };
 
@@ -483,6 +490,11 @@ pub const UiTree = struct {
             parent.scroll_y = std.math.clamp(parent.scroll_y, 0.0, max_scroll);
         }
 
+        const content_w = if (parent.hasVerticalScrollbar())
+            @max(0.0, inner.w - scrollbar_gutter)
+        else
+            inner.w;
+
         var cursor = if (axis == .vertical)
             (if (parent.spec.clip_scroll) inner.y - parent.scroll_y else inner.y)
         else
@@ -496,7 +508,7 @@ pub const UiTree = struct {
                 .grow => |weight| if (axis == .horizontal)
                     (if (total_grow > 0.0) remain_main * (weight / total_grow) else 0.0)
                 else
-                    inner.w,
+                    content_w,
             };
             const h = switch (child.spec.size_y) {
                 .pixels => |px| px,
