@@ -18,6 +18,7 @@ pub const widgets = struct {
     pub const controls = @import("widgets/controls.zig");
     pub const select = @import("widgets/select.zig");
     pub const text_input = @import("widgets/text_input.zig");
+    pub const nav_shell = @import("widgets/nav_shell.zig");
 };
 
 pub const Color = style.Color;
@@ -722,6 +723,9 @@ pub const UiContext = struct {
     }
     pub fn navItemWithBadge(self: *UiContext, label_with_salt: []const u8, badge_text: []const u8, active: bool) bool {
         return widgets.display.navItemWithBadge(self, label_with_salt, badge_text, active);
+    }
+    pub fn navItemWithIcon(self: *UiContext, label_with_salt: []const u8, icon: ui_tree.NavIcon, badge_text: []const u8, active: bool) bool {
+        return widgets.display.navItemWithIcon(self, label_with_salt, icon, badge_text, active);
     }
     pub fn image(self: *UiContext, id: []const u8, view: sg.View, sampler: sg.Sampler, size_x: SizeSpec, size_y: SizeSpec, bordered: bool) void {
         widgets.display.image(self, id, view, sampler, size_x, size_y, bordered);

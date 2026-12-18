@@ -83,6 +83,7 @@ pub const WidgetKind = enum {
     spinner,
     banner,
     nav_item,
+    hamburger,
 };
 
 pub const Tone = enum {
@@ -91,6 +92,13 @@ pub const Tone = enum {
     success,
     warning,
     danger,
+};
+
+pub const NavIcon = enum(u8) {
+    none,
+    cube,
+    grid,
+    list,
 };
 
 pub const TextStyle = enum {
@@ -133,8 +141,10 @@ pub const NodeSpec = struct {
     show_clear_btn: bool = false,
     clear_hovered: bool = false,
     has_dropdown: bool = false,
+    nav_icon: NavIcon = .none,
     tone: Tone = .neutral,
     fraction: f32 = 0.0,
+    offset_x: f32 = 0.0,
 };
 
 pub const UiNode = struct {

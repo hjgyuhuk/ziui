@@ -98,6 +98,8 @@ Exported directly from `ziui`:
 | `TableColumn` | `{ label: []const u8, width: SizeSpec }` | Column spec for `tableHeader` and `tableRow` |
 | `TableSort` | `{ column: ?usize = null, ascending: bool = true }` | Sort state mutated by `tableHeader` |
 | `MenuItem` | `{ label: []const u8 = "", shortcut: []const u8 = "", enabled: bool = true, separator: bool = false }` | Item spec for `contextMenu`, `beginMenu`, and `menuButton` |
+| `NavIcon` | `enum(u8) { none, cube, grid, list }` | Built-in geometric vector icons for `navItemWithIcon` |
+| `NavShell` | Zero-allocation composite layout skeleton (`pane_open`, `pane_t`, `active_tab`, `tab_enter_time`) | Scoped `begin`/`end`, `beginHeader`/`endHeader`, `beginBody`/`endBody`, `beginPane`/`endPane`, `beginContent`/`endContent`, `tabBar` driven by `ctx.motion` |
 | `FileFilter` | `{ name: []const u8, extensions: []const u8 }` | Filter entry for native file dialogs (comma-separated extensions, e.g. `"png,jpg"`) |
 | `FileDialogOpts` | `{ title: []const u8 = "", default_name: []const u8 = "", filters: []const FileFilter = &.{} }` | Options for `openFileDialog` and `saveFileDialog` |
 
@@ -200,6 +202,7 @@ pub const ContainerOpts = struct {
 | `dismissibleBanner` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) bool` | Inline status banner with a top-right `×` dismiss button; returns `true` on click (visibility managed by caller). |
 | `navItem` | `fn (*Context, label_with_salt: []const u8, active: bool) bool` | 30px sidebar navigation row with active accent bar, smooth hover transition, and UTF-8 ellipsis truncation. Returns `true` when clicked. |
 | `navItemWithBadge` | `fn (*Context, label_with_salt: []const u8, badge_text: []const u8, active: bool) bool` | Sidebar navigation row with an optional right-aligned caption badge pill. Returns `true` when clicked. |
+| `navItemWithIcon` | `fn (*Context, label_with_salt: []const u8, icon: NavIcon, badge_text: []const u8, active: bool) bool` | 32px sidebar navigation row with a built-in geometric vector icon and optional right-aligned caption badge. Returns `true` when clicked. |
 | `image` | `fn (*Context, id: []const u8, view: sg.View, sampler: sg.Sampler, size_x: SizeSpec, size_y: SizeSpec, bordered: bool) void` | Embeds an external `RGBA8` `sokol_gfx` texture view natively inside any layout or scroll container. |
 | `tooltip` | `fn (*Context, text: []const u8) void` | Attaches a floating tooltip to the immediately preceding widget (or closed container/composite widget). Suppressed while dragging or when blocked by popups/modals. |
 | `showToast` | `fn (*Context, text: []const u8, tone: Tone, duration_sec: f32) void` | Pushes a bottom-right auto-dismissing toast notification (up to 3 stacked chronologically, `0.3s` fade-out). |

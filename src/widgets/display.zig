@@ -516,17 +516,29 @@ fn bannerInternal(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, t
 
 /// Sidebar navigation item; returns `true` when clicked.
 pub fn navItem(ctx: *UiContext, label_with_salt: []const u8, active: bool) bool {
-    return navItemWithBadge(ctx, label_with_salt, "", active);
+    return navItemWithIcon(ctx, label_with_salt, .none, "", active);
 }
 
 /// Sidebar navigation item with an optional right-aligned badge; returns `true` when clicked.
 pub fn navItemWithBadge(ctx: *UiContext, label_with_salt: []const u8, badge_text: []const u8, active: bool) bool {
+    return navItemWithIcon(ctx, label_with_salt, .none, badge_text, active);
+}
+
+/// Sidebar navigation item with an optional geometric icon and right-aligned badge; returns `true` when clicked.
+pub fn navItemWithIcon(
+    ctx: *UiContext,
+    label_with_salt: []const u8,
+    icon: ui_tree.NavIcon,
+    badge_text: []const u8,
+    active: bool,
+) bool {
     const idx = ctx.tree.acquireNode(label_with_salt, .{
         .kind = .nav_item,
         .size_x = .{ .grow = 1.0 },
-        .size_y = .{ .pixels = 30.0 },
+        .size_y = .{ .pixels = 32.0 },
         .text_style = .body,
         .selected = active,
+        .nav_icon = icon,
     });
     ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
     if (badge_text.len > 0) {

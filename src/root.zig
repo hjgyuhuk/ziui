@@ -34,6 +34,7 @@ pub const TableColumn = widgets.display.TableColumn;
 pub const TableSort = widgets.display.TableSort;
 pub const PerfStats = widgets.display.PerfStats;
 pub const MenuItem = widgets.select.MenuItem;
+pub const NavShell = widgets.nav_shell.NavShell;
 pub const FileFilter = platform.FileFilter;
 pub const FileDialogOpts = platform.FileDialogOpts;
 
@@ -42,6 +43,7 @@ pub const Axis = ui_tree.Axis;
 pub const SizeSpec = ui_tree.SizeSpec;
 pub const TextStyle = ui_tree.TextStyle;
 pub const Tone = ui_tree.Tone;
+pub const NavIcon = ui_tree.NavIcon;
 pub const Signal = ui_tree.Signal;
 pub const FrameStats = ui_tree.FrameStats;
 pub const UiTree = ui_tree.UiTree;
@@ -64,4 +66,5 @@ test {
     _ = renderer2d;
     _ = font_atlas;
     _ = motion;
+    _ = widgets.nav_shell;
 }

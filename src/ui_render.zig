@@ -84,8 +84,23 @@ fn renderNode(
     offset_y: f32,
 ) void {
     const node = &tree.nodes[idx];
+    const has_local_offset = @abs(node.spec.offset_x) > 0.01;
+    if (has_local_offset) {
+        const clip_r = Rect{
+            .x = node.rect.x + offset_x,
+            .y = node.rect.y + offset_y,
+            .w = node.rect.w,
+            .h = node.rect.h,
+        };
+        const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor(clip_r.x * dpi_scale))));
+        const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor(clip_r.y * dpi_scale))));
+        const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil(clip_r.w * dpi_scale))));
+        const sc_h: i32 = @max(0, @as(i32, @intFromFloat(@ceil(clip_r.h * dpi_scale))));
+        renderer.pushScissor(.{ .x = sc_x, .y = sc_y, .w = sc_w, .h = sc_h });
+    }
+    const cur_offset_x = offset_x + node.spec.offset_x;
     const rect = Rect{
-        .x = node.rect.x + offset_x,
+        .x = node.rect.x + cur_offset_x,
         .y = node.rect.y + offset_y,
         .w = node.rect.w,
         .h = node.rect.h,
@@ -603,6 +618,26 @@ fn renderNode(
             const py = rect.y + (rect.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
             renderer.pushText(atlas, .body, px, py, node.textSlice(), tc.r, tc.g, tc.b, alpha);
         },
+        .hamburger => {
+            if (node.hover_t > 0.01) {
+                drawFilledRect(renderer, rect, Color{
+                    .r = theme.surface_hover.r,
+                    .g = theme.surface_hover.g,
+                    .b = theme.surface_hover.b,
+                    .a = theme.surface_hover.a * node.hover_t,
+                });
+            }
+            const base_c = Color.mix(theme.text_muted, theme.text_primary, @max(node.hover_t, node.active_t));
+            const c = if (node.spec.disabled) mulAlpha(base_c, 0.45) else base_c;
+            const bar_w: f32 = 16.0;
+            const bar_h: f32 = 1.75;
+            const gap_y: f32 = 5.0;
+            const bx = @round(rect.x + (rect.w - bar_w) * 0.5);
+            const cy = rect.y + rect.h * 0.5;
+            drawFilledRect(renderer, .{ .x = bx, .y = @round(cy - gap_y - bar_h * 0.5), .w = bar_w, .h = bar_h }, c);
+            drawFilledRect(renderer, .{ .x = bx, .y = @round(cy - bar_h * 0.5), .w = bar_w, .h = bar_h }, c);
+            drawFilledRect(renderer, .{ .x = bx, .y = @round(cy + gap_y - bar_h * 0.5), .w = bar_w, .h = bar_h }, c);
+        },
         .spinner => {
             const size = @min(rect.w, rect.h);
             const cx = rect.x + rect.w * 0.5;
@@ -716,7 +751,9 @@ fn renderNode(
                 });
             }
 
-            var label_max_w = @max(0.0, rect.w - 20.0);
+            const has_icon = node.spec.nav_icon != .none;
+            const left_pad: f32 = if (has_icon) 34.0 else 12.0;
+            var label_max_w = @max(0.0, rect.w - left_pad - 8.0);
             if (node.value_len > 0) {
                 const badge_w = node.cached_value_w + 10.0;
                 const badge_h: f32 = 18.0;
@@ -737,16 +774,45 @@ fn renderNode(
                 const by = badge_rect.y + (badge_rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
                 renderer.pushText(atlas, .caption, bx, by, node.valueSlice(), badge_fg.r, badge_fg.g, badge_fg.b, badge_fg.a * disabled_scale);
 
-                label_max_w = @max(0.0, rect.w - 12.0 - (badge_w + 14.0));
+                label_max_w = @max(0.0, rect.w - left_pad - (badge_w + 14.0));
             }
 
             const fg = if (node.spec.selected)
                 theme.text_primary
             else
                 Color.mix(theme.text_muted, theme.text_primary, node.hover_t);
+
+            if (has_icon) {
+                const ic_base = if (node.spec.selected) theme.accent else fg;
+                const ic = Color{ .r = ic_base.r, .g = ic_base.g, .b = ic_base.b, .a = ic_base.a * disabled_scale };
+                const ix = @round(rect.x + 12.0);
+                const iy = @round(rect.y + (rect.h - 12.0) * 0.5);
+                switch (node.spec.nav_icon) {
+                    .none => {},
+                    .cube => {
+                        drawRectOutline(renderer, .{ .x = ix, .y = iy, .w = 12.0, .h = 12.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix + 3.0, .y = iy + 3.0, .w = 6.0, .h = 6.0 }, mulAlpha(ic, 0.35));
+                    },
+                    .grid => {
+                        drawFilledRect(renderer, .{ .x = ix, .y = iy, .w = 5.0, .h = 5.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix + 7.0, .y = iy, .w = 5.0, .h = 5.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix, .y = iy + 7.0, .w = 5.0, .h = 5.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix + 7.0, .y = iy + 7.0, .w = 5.0, .h = 5.0 }, ic);
+                    },
+                    .list => {
+                        drawFilledRect(renderer, .{ .x = ix, .y = iy + 1.0, .w = 2.0, .h = 2.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix + 4.0, .y = iy + 1.0, .w = 8.0, .h = 2.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix, .y = iy + 5.0, .w = 2.0, .h = 2.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix + 4.0, .y = iy + 5.0, .w = 8.0, .h = 2.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix, .y = iy + 9.0, .w = 2.0, .h = 2.0 }, ic);
+                        drawFilledRect(renderer, .{ .x = ix + 4.0, .y = iy + 9.0, .w = 8.0, .h = 2.0 }, ic);
+                    },
+                }
+            }
+
             const slot = slotForStyle(node.spec.text_style);
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
-            renderer.pushTextEllipsis(atlas, slot, rect.x + 12.0, py, label_max_w, node.textSlice(), fg.r, fg.g, fg.b, fg.a * disabled_scale);
+            renderer.pushTextEllipsis(atlas, slot, rect.x + left_pad, py, label_max_w, node.textSlice(), fg.r, fg.g, fg.b, fg.a * disabled_scale);
         },
     }
 
@@ -771,7 +837,7 @@ fn renderNode(
 
     var child = node.first_child;
     while (child != ui_tree.null_node) : (child = tree.nodes[child].next_sibling) {
-        renderNode(tree, child, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit, offset_x, offset_y);
+        renderNode(tree, child, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit, cur_offset_x, offset_y);
     }
 
     if (node.spec.clip_scroll) {
@@ -799,6 +865,10 @@ fn renderNode(
                 .h = thumb_h,
             }, Color.mix(base_c, active_c, hi));
         }
+    }
+
+    if (has_local_offset) {
+        renderer.popScissor();
     }
 }
 

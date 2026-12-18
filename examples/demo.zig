@@ -116,23 +116,25 @@ fn applyLanguage(lang: Lang) void {
     app_state.ui_ctx.setLocale(lang.localeTag());
 }
 
-fn setSidebarOpen(open: bool) void {
-    if (app_state.sidebar_open == open) return;
-    app_state.sidebar_open = open;
-    app_state.sidebar_toggle_time = app_state.ui_ctx.elapsed_time;
-}
-
 const AppState = struct {
     pass_action: sg.PassAction = .{},
     ui_ctx: ziui.Context = .{},
     scene: canvas.SceneRenderer = .{},
     params: canvas.SceneParams = .{},
 
-    sidebar_width: f32 = 300.0,
-    sidebar_open: bool = true,
-    sidebar_toggle_time: f32 = -10.0,
+    shell: ziui.NavShell = .{
+        .id = "demo_shell",
+        .pane_width = 300.0,
+        .collapsed_width = 56.0, // 12px pad + 32px hamburger + 12px pad
+        .min_pane_width = 220.0,
+        .max_pane_width = 520.0,
+        .min_content_width = 160.0,
+        .pane_padding = 12.0,
+        .pane_gap = 10.0,
+        .content_padding = 0.0,
+        .content_gap = 0.0,
+    },
     lang: Lang = .en,
-    active_tab: usize = 0,
     shape_idx: usize = 3,
     effect_idx: usize = 0,
     scene_stats: canvas.SceneStats = .{},
@@ -148,7 +150,7 @@ const AppState = struct {
     lock_form: bool = false,
     check_vsync: bool = true,
     check_aa: bool = true,
-    check_debug: bool = true,
+    check_debug: bool = false,
     radio_quality: usize = 1,
     step_subdiv: i32 = 4,
     seg_mode: usize = 0,
@@ -232,29 +234,37 @@ fn frame() void {
     const csd_h: f32 = if (win.usesClientSideDecoration()) ziui.widgets.layout.csd_titlebar_height else 0.0;
     const menu_bar_h: f32 = 28.0;
     const top_bar_h: f32 = csd_h + menu_bar_h;
-    const panel_w = std.math.clamp(app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
-    const splitter_w: f32 = 6.0;
 
     const bg = app_state.ui_ctx.theme.canvas_bg;
     app_state.pass_action.colors[0].clear_value = .{ .r = bg.r, .g = bg.g, .b = bg.b, .a = 1.0 };
     app_state.ui_ctx.theme.accent = ziui.Color.fromHsv(app_state.params.accent_hue, 0.72, 0.90);
     app_state.ui_ctx.theme.accent_hover = ziui.Color.fromHsv(app_state.params.accent_hue, 0.62, 0.98);
 
-    // 1) Build & upload ziui retained-cache tree across full window
+    // 1) Build & upload ziui retained-cache tree via NavShell skeleton
     app_state.ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
-    app_state.ui_ctx.beginColumn("app_shell", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
+    app_state.shell.begin(&app_state.ui_ctx);
     _ = app_state.ui_ctx.windowTitleBar("csd_titlebar", "ziui Demo");
     buildMenuBar(&app_state.ui_ctx);
 
-    const sidebar_pose = app_state.ui_ctx.evalMotion(.{
-        .role = .panel,
-        .phase = if (app_state.sidebar_open) .enter else .exit,
-        .elapsed = @max(0.0, app_state.ui_ctx.elapsed_time - app_state.sidebar_toggle_time),
-        .size_w = panel_w,
-    });
-    const anim_panel_w = @round(panel_w * std.math.clamp(sidebar_pose.alpha, 0.0, 1.0));
-    const show_sidebar = anim_panel_w >= 8.0;
-    const left_offset: f32 = if (show_sidebar) anim_panel_w + splitter_w else 0.0;
+    app_state.shell.beginBody(&app_state.ui_ctx);
+    if (app_state.shell.beginPane(&app_state.ui_ctx)) {
+        buildSidebarContent(&app_state.ui_ctx);
+        app_state.shell.endPane(&app_state.ui_ctx);
+    }
+    if (app_state.shell.active_tab == 1) {
+        app_state.shell.beginContent(&app_state.ui_ctx);
+        buildWidgetsWorkspace(&app_state.ui_ctx);
+        app_state.shell.endContent(&app_state.ui_ctx);
+    } else if (app_state.shell.active_tab == 2) {
+        app_state.shell.beginContent(&app_state.ui_ctx);
+        buildListWorkspace(&app_state.ui_ctx);
+        app_state.shell.endContent(&app_state.ui_ctx);
+    }
+    app_state.shell.endBody(&app_state.ui_ctx);
+    app_state.shell.end(&app_state.ui_ctx);
+    buildConfirmModal(&app_state.ui_ctx);
+
+    const left_offset = app_state.shell.paneOuterWidth();
     const canvas_rect = ziui.Rect{
         .x = left_offset,
         .y = top_bar_h,
@@ -262,37 +272,33 @@ fn frame() void {
         .h = @max(0.0, logical_h - top_bar_h),
     };
 
-    app_state.ui_ctx.beginRow("workspace_row", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
-    if (show_sidebar) {
-        buildSidebar(&app_state.ui_ctx, anim_panel_w, logical_w);
-    }
-    app_state.ui_ctx.endContainer(); // workspace_row
-    app_state.ui_ctx.endContainer(); // app_shell
-    buildConfirmModal(&app_state.ui_ctx);
-
-    if (app_state.ui_ctx.input.mouse_pressed and
-        !app_state.ui_ctx.isPointerCaptured() and
-        canvas_rect.containsPoint(app_state.ui_ctx.input.mouse_x, app_state.ui_ctx.input.mouse_y))
-    {
-        app_state.dragging_orbit = true;
-    }
-    if (!app_state.ui_ctx.input.mouse_down) {
+    if (app_state.shell.active_tab == 0) {
+        if (app_state.ui_ctx.input.mouse_pressed and
+            !app_state.ui_ctx.isPointerCaptured() and
+            canvas_rect.containsPoint(app_state.ui_ctx.input.mouse_x, app_state.ui_ctx.input.mouse_y))
+        {
+            app_state.dragging_orbit = true;
+        }
+        if (!app_state.ui_ctx.input.mouse_down) {
+            app_state.dragging_orbit = false;
+        }
+        if (app_state.dragging_orbit) {
+            app_state.params.yaw += app_state.ui_ctx.input.mouseDeltaX() * 0.01;
+            app_state.params.pitch = std.math.clamp(
+                app_state.params.pitch + app_state.ui_ctx.input.mouseDeltaY() * 0.01,
+                -1.35,
+                1.35,
+            );
+        }
+        renderCanvasOverlay(&app_state.ui_ctx, canvas_rect);
+    } else {
         app_state.dragging_orbit = false;
     }
-    if (app_state.dragging_orbit) {
-        app_state.params.yaw += app_state.ui_ctx.input.mouseDeltaX() * 0.01;
-        app_state.params.pitch = std.math.clamp(
-            app_state.params.pitch + app_state.ui_ctx.input.mouseDeltaY() * 0.01,
-            -1.35,
-            1.35,
-        );
-    }
 
-    renderCanvasOverlay(&app_state.ui_ctx, canvas_rect);
     app_state.ui_ctx.perfOverlay(app_state.check_debug);
     app_state.ui_ctx.endFrame();
 
-    // 2) Submit sokol-gfx pass (GPU-instanced 3D scene + batched 2D UI)
+    // 2) Submit sokol-gfx pass (GPU-instanced 3D scene on Scene tab + batched 2D UI)
     const vp_x: i32 = @intFromFloat(@round(canvas_rect.x * dpi));
     const vp_y: i32 = @intFromFloat(@round(canvas_rect.y * dpi));
     const vp_w: i32 = @max(0, fb_w - vp_x);
@@ -301,7 +307,9 @@ fn frame() void {
         .action = app_state.pass_action,
         .swapchain = win.swapchain(),
     });
-    app_state.scene_stats = app_state.scene.render(vp_x, vp_y, vp_w, vp_h, app_state.params);
+    if (app_state.shell.active_tab == 0) {
+        app_state.scene_stats = app_state.scene.render(vp_x, vp_y, vp_w, vp_h, app_state.params);
+    }
     app_state.ui_ctx.render();
     sg.endPass();
     sg.commit();
@@ -399,14 +407,6 @@ fn processPendingDialog() void {
 }
 
 fn buildMenuBar(ctx: *ziui.Context) void {
-    ctx.beginRow("top_bar", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .pixels = 28.0 } });
-    ctx.beginRow("hamburger_box", .{ .size_x = .{ .pixels = 32.0 }, .size_y = .{ .pixels = 28.0 } });
-    if (ctx.button("≡##sidebar_toggle", !app_state.sidebar_open)) {
-        setSidebarOpen(!app_state.sidebar_open);
-    }
-    ctx.tooltip(if (app_state.sidebar_open) "Collapse Sidebar" else "Expand Sidebar");
-    ctx.endContainer();
-
     ctx.beginMenuBar("top_menubar");
     const file_items = [_]ziui.MenuItem{
         .{ .label = "Open File...", .shortcut = "Cmd+O" },
@@ -454,20 +454,20 @@ fn buildMenuBar(ctx: *ziui.Context) void {
     };
     if (ctx.beginMenu(tr(app_state.lang, .menu_view), &view_items)) |picked| {
         switch (picked) {
-            0 => setSidebarOpen(!app_state.sidebar_open),
+            0 => app_state.shell.togglePane(),
             1 => _ = ctx.toggleThemeMode(),
             2 => app_state.check_debug = !app_state.check_debug,
             4 => {
-                setSidebarOpen(true);
-                app_state.active_tab = 0;
+                app_state.shell.setPaneOpen(true);
+                app_state.shell.setActiveTab(0, ctx);
             },
             5 => {
-                setSidebarOpen(true);
-                app_state.active_tab = 1;
+                app_state.shell.setPaneOpen(true);
+                app_state.shell.setActiveTab(1, ctx);
             },
             6 => {
-                setSidebarOpen(true);
-                app_state.active_tab = 2;
+                app_state.shell.setPaneOpen(true);
+                app_state.shell.setActiveTab(2, ctx);
             },
             else => {},
         }
@@ -516,54 +516,62 @@ fn buildMenuBar(ctx: *ziui.Context) void {
         }
     }
     ctx.endMenuBar();
-    ctx.endContainer();
 }
 
-fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
-    ctx.beginColumn("sidebar", .{
-        .size_x = .{ .pixels = panel_w },
-        .size_y = .{ .grow = 1.0 },
-        .padding = 14.0,
-        .gap = 8.0,
-        .draw_bg = true,
+fn hamburgerButton(ctx: *ziui.Context) bool {
+    const idx = ctx.tree.acquireNode("sidebar_toggle", .{
+        .kind = .hamburger,
+        .size_x = .{ .pixels = 32.0 },
+        .size_y = .{ .pixels = 32.0 },
     });
+    const clicked = ctx.interactWithNode(idx, null).clicked;
+    ctx.tooltip(if (app_state.shell.pane_open) "Collapse Sidebar" else "Expand Sidebar");
+    return clicked;
+}
 
-    ctx.beginRow("header_row", .{ .size_y = .{ .pixels = 28.0 }, .gap = 8.0 });
-    ctx.label("header", app_state.title_buf[0..app_state.title_len], .title, false);
-    const theme_btn_label: []const u8 = if (ctx.theme_mode == .dark) "Light##theme_toggle" else "Dark##theme_toggle";
-    if (ctx.button(theme_btn_label, false)) {
-        _ = ctx.toggleThemeMode();
+fn buildSidebarContent(ctx: *ziui.Context) void {
+    if (!app_state.shell.isPaneExpanded()) {
+        if (hamburgerButton(ctx)) {
+            app_state.shell.togglePane();
+        }
+        return;
     }
+
+    ctx.beginRow("header_row", .{ .size_y = .{ .pixels = 32.0 }, .gap = 8.0 });
+    if (hamburgerButton(ctx)) {
+        app_state.shell.togglePane();
+    }
+    const hdr_idx = ctx.tree.acquireNode("header", .{
+        .kind = .label,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 32.0 },
+        .text_style = .title,
+        .ellipsis = true,
+    });
+    ctx.tree.syncTextCache(hdr_idx, app_state.title_buf[0..app_state.title_len], .title, ctx, ziui.Context.measureStyleText);
     ctx.endContainer();
 
-    // Sidebar navigation (switching sections automatically prunes inactive subtree)
-    ctx.beginColumn("sidebar_nav", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 2.0 });
-    if (ctx.navItem(tr(app_state.lang, .nav_scene), app_state.active_tab == 0)) app_state.active_tab = 0;
-    if (ctx.navItemWithBadge(tr(app_state.lang, .nav_widgets), "New", app_state.active_tab == 1)) app_state.active_tab = 1;
-    if (ctx.navItemWithBadge(tr(app_state.lang, .nav_list), "10K", app_state.active_tab == 2)) app_state.active_tab = 2;
+    // Sidebar navigation (switching sections automatically prunes inactive subtree & triggers .panel motion)
+    ctx.beginColumn("sidebar_nav", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 4.0 });
+    if (ctx.navItemWithIcon(tr(app_state.lang, .nav_scene), .cube, "", app_state.shell.active_tab == 0)) app_state.shell.setActiveTab(0, ctx);
+    if (ctx.navItemWithIcon(tr(app_state.lang, .nav_widgets), .grid, "New", app_state.shell.active_tab == 1)) app_state.shell.setActiveTab(1, ctx);
+    if (ctx.navItemWithIcon(tr(app_state.lang, .nav_list), .list, "10K", app_state.shell.active_tab == 2)) app_state.shell.setActiveTab(2, ctx);
     ctx.endContainer();
     ctx.separator("nav_sep");
 
-    if (app_state.active_tab == 2) {
-        buildListTab(ctx);
-    } else {
+    if (app_state.shell.active_tab == 0) {
         ctx.beginScrollArea("sidebar_scroll", .{
             .size_x = .{ .grow = 1.0 },
             .size_y = .{ .grow = 1.0 },
             .gap = 8.0,
         });
-        if (app_state.active_tab == 0) {
-            buildSceneTab(ctx);
-        } else {
-            buildWidgetsTab(ctx);
-        }
+        buildSceneTab(ctx);
         ctx.endScrollArea();
+    } else {
+        ctx.spacer("sidebar_flex", .{ .grow = 1.0 });
     }
 
     ctx.label("footer_hint", tr(app_state.lang, .footer_hint), .caption, true);
-    ctx.endContainer();
-
-    _ = ctx.verticalSplitter("main_splitter", &app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
 }
 
 fn buildConfirmModal(ctx: *ziui.Context) void {
@@ -673,52 +681,50 @@ fn buildSceneTab(ctx: *ziui.Context) void {
     ctx.endContainer();
 }
 
-fn buildWidgetsTab(ctx: *ziui.Context) void {
+fn buildWidgetsWorkspace(ctx: *ziui.Context) void {
+    ctx.beginScrollArea("widgets_workspace", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .grow = 1.0 },
+        .padding = 16.0,
+        .gap = 12.0,
+        .draw_bg = true,
+    });
+
+    ctx.label("widgets_title", "Widgets Showcase", .title, false);
+
+    if (app_state.show_banner) {
+        if (ctx.dismissibleBanner("demo_banner", "Inline status banner with UTF-8 wrapping and dismiss button.", .accent)) {
+            app_state.show_banner = false;
+        }
+    }
+
+    ctx.beginRow("widgets_cols", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 14.0 });
+
+    // Left column: Inputs, Badges/Spinner & Actions
+    ctx.beginColumn("widgets_left", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 10.0 });
     ctx.section("TEXT INPUT (TAB TO CYCLE)");
+    ctx.beginCard("input_card", .fit);
     _ = ctx.textInput("Header Title", &app_state.title_buf, &app_state.title_len);
     _ = ctx.toggle("Lock Controls (Disabled)", &app_state.lock_form);
-
     ctx.beginDisabled(app_state.lock_form);
     _ = ctx.textInputWithPlaceholder("Subtitle Note", "Enter optional note...", &app_state.note_buf, &app_state.note_len);
+    ctx.endDisabled();
+    ctx.endContainer();
 
     ctx.section("BADGES & SPINNER");
-    ctx.beginRow("badge_row", .{ .size_y = .{ .pixels = 20.0 }, .gap = 6.0 });
+    ctx.beginCard("badge_card", .fit);
+    ctx.beginRow("badge_row", .{ .size_y = .{ .pixels = 20.0 }, .gap = 8.0 });
     ctx.spinner("status_spinner", 18.0);
     ctx.badge("b_ok", "Ready", .success);
     ctx.badge("b_acc", "Retained", .accent);
     ctx.badge("b_warn", "Beta", .warning);
     ctx.badge("b_err", "0 Err", .danger);
     ctx.endContainer();
-
-    ctx.section("CHECKBOXES");
-    ctx.beginCard("check_card", .fit);
-    _ = ctx.checkbox("Enable VSync", &app_state.check_vsync);
-    _ = ctx.checkbox("4x MSAA", &app_state.check_aa);
-    _ = ctx.checkbox("Debug Overlay", &app_state.check_debug);
     ctx.endContainer();
 
-    ctx.section("RADIO GROUP");
-    ctx.beginCard("radio_card", .fit);
-    if (ctx.radio("Low Quality", app_state.radio_quality == 0)) app_state.radio_quality = 0;
-    if (ctx.radio("Balanced", app_state.radio_quality == 1)) app_state.radio_quality = 1;
-    if (ctx.radio("Ultra", app_state.radio_quality == 2)) app_state.radio_quality = 2;
-    ctx.endContainer();
-
-    ctx.section("STEPPER & SEGMENTED");
-    _ = ctx.stepperInt("Subdivisions", &app_state.step_subdiv, 1, 16, 1);
-    const modes = [_][]const u8{ "Solid", "Wire", "Points" };
-    _ = ctx.segmented("mode_seg", &modes, &app_state.seg_mode);
-
-    ctx.section("DROPDOWN SELECT (UP/DOWN + ENTER)");
-    const presets = [_][]const u8{ "1280 x 720 (HD)", "1920 x 1080 (FHD)", "2560 x 1440 (QHD)", "3840 x 2160 (4K)", "Custom" };
-    _ = ctx.select("Resolution Preset", &presets, &app_state.preset_idx);
-
-    ctx.section("BANNER & MENU BUTTON");
-    if (app_state.show_banner) {
-        if (ctx.dismissibleBanner("demo_banner", "Inline status banner with UTF-8 wrapping and dismiss button.", .accent)) {
-            app_state.show_banner = false;
-        }
-    }
+    ctx.section("MENU BUTTON & TOAST");
+    ctx.beginCard("action_card", .fit);
+    ctx.beginDisabled(app_state.lock_form);
     ctx.beginRow("menu_btn_row", .{ .size_y = .{ .pixels = 28.0 }, .gap = 8.0 });
     const actions = [_]ziui.MenuItem{
         .{ .label = "Export JSON", .shortcut = "Cmd+E" },
@@ -738,6 +744,55 @@ fn buildWidgetsTab(ctx: *ziui.Context) void {
     }
     ctx.endContainer();
     ctx.endDisabled();
+    ctx.endContainer();
+    ctx.endContainer(); // widgets_left
+
+    // Right column: Checkboxes, Radio, Stepper/Segmented & Dropdown Select
+    ctx.beginColumn("widgets_right", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 10.0 });
+    ctx.beginDisabled(app_state.lock_form);
+    ctx.section("CHECKBOXES");
+    ctx.beginCard("check_card", .fit);
+    _ = ctx.checkbox("Enable VSync", &app_state.check_vsync);
+    _ = ctx.checkbox("4x MSAA", &app_state.check_aa);
+    _ = ctx.checkbox("Debug Overlay", &app_state.check_debug);
+    ctx.endContainer();
+
+    ctx.section("RADIO GROUP");
+    ctx.beginCard("radio_card", .fit);
+    if (ctx.radio("Low Quality", app_state.radio_quality == 0)) app_state.radio_quality = 0;
+    if (ctx.radio("Balanced", app_state.radio_quality == 1)) app_state.radio_quality = 1;
+    if (ctx.radio("Ultra", app_state.radio_quality == 2)) app_state.radio_quality = 2;
+    ctx.endContainer();
+
+    ctx.section("STEPPER & SEGMENTED");
+    ctx.beginCard("step_card", .fit);
+    _ = ctx.stepperInt("Subdivisions", &app_state.step_subdiv, 1, 16, 1);
+    const modes = [_][]const u8{ "Solid", "Wire", "Points" };
+    _ = ctx.segmented("mode_seg", &modes, &app_state.seg_mode);
+    ctx.endContainer();
+
+    ctx.section("DROPDOWN SELECT (UP/DOWN + ENTER)");
+    ctx.beginCard("select_card", .fit);
+    const presets = [_][]const u8{ "1280 x 720 (HD)", "1920 x 1080 (FHD)", "2560 x 1440 (QHD)", "3840 x 2160 (4K)", "Custom" };
+    _ = ctx.select("Resolution Preset", &presets, &app_state.preset_idx);
+    ctx.endContainer();
+    ctx.endDisabled();
+    ctx.endContainer(); // widgets_right
+
+    ctx.endContainer(); // widgets_cols
+    ctx.endScrollArea();
+}
+
+fn buildListWorkspace(ctx: *ziui.Context) void {
+    ctx.beginColumn("list_workspace", .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .grow = 1.0 },
+        .padding = 16.0,
+        .gap = 8.0,
+        .draw_bg = true,
+    });
+    buildListTab(ctx);
+    ctx.endContainer();
 }
 
 fn buildListTab(ctx: *ziui.Context) void {
@@ -881,7 +936,7 @@ fn event(ev: *const ziui.Event) void {
 }
 
 fn needsRedraw() bool {
-    return app_state.params.animate or app_state.dragging_orbit or app_state.ui_ctx.needsRedraw();
+    return (app_state.shell.active_tab == 0 and (app_state.params.animate or app_state.dragging_orbit)) or app_state.ui_ctx.needsRedraw();
 }
 
 fn cleanup() void {
