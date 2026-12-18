@@ -149,8 +149,11 @@ fn noneApproach(_: ?*anyopaque, _: MicroRole, _: f32, target: f32, _: f32) f32 {
     return target;
 }
 
-fn noneEvalPose(_: ?*anyopaque, _: PoseRequest) Pose2D {
-    return .{};
+fn noneEvalPose(_: ?*anyopaque, req: PoseRequest) Pose2D {
+    return .{
+        .alpha = if (req.phase == .exit) 0.0 else 1.0,
+        .done = true,
+    };
 }
 
 fn noneDefaultDuration(_: ?*anyopaque, _: MotionRole, _: Phase) f32 {
@@ -177,6 +180,10 @@ test "motion.none snaps immediately and returns identity poses" {
     try std.testing.expectEqual(@as(f32, 0.0), p.dx);
     try std.testing.expectEqual(@as(f32, 0.0), p.dy);
     try std.testing.expectEqual(@as(f32, 1.0), p.alpha);
+
+    const p_exit = none.evalPose(.{ .role = .panel, .phase = .exit, .elapsed = 0.0 });
+    try std.testing.expect(p_exit.done);
+    try std.testing.expectEqual(@as(f32, 0.0), p_exit.alpha);
 }
 
 test "motion.basic evaluates enter/exit poses and respects BasicConfig speed_scale" {
