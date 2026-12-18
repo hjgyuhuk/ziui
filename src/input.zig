@@ -12,9 +12,12 @@ pub const InputState = struct {
     mouse_down: bool = false,
     mouse_pressed: bool = false,
     mouse_released: bool = false,
+    right_mouse_pressed: bool = false,
+    right_mouse_released: bool = false,
     scroll_x: f32 = 0.0,
     scroll_y: f32 = 0.0,
     shift_down: bool = false,
+    cmd_or_ctrl_down: bool = false,
 
     text_utf8: [128]u8 = undefined,
     text_len: usize = 0,
@@ -100,6 +103,7 @@ pub const InputState = struct {
     pub fn handleSokolEvent(self: *InputState, ev: *const sapp.Event, dpi_scale: f32) void {
         const dpi = @max(1.0, dpi_scale);
         self.shift_down = (ev.modifiers & sapp.modifier_shift) != 0;
+        self.cmd_or_ctrl_down = (ev.modifiers & (sapp.modifier_super | sapp.modifier_ctrl)) != 0;
         switch (ev.type) {
             .MOUSE_MOVE => {
                 self.mouse_x = ev.mouse_x / dpi;
@@ -111,6 +115,8 @@ pub const InputState = struct {
                 if (ev.mouse_button == .LEFT) {
                     self.mouse_down = true;
                     self.mouse_pressed = true;
+                } else if (ev.mouse_button == .RIGHT) {
+                    self.right_mouse_pressed = true;
                 }
             },
             .MOUSE_UP => {
@@ -119,6 +125,8 @@ pub const InputState = struct {
                 if (ev.mouse_button == .LEFT) {
                     self.mouse_down = false;
                     self.mouse_released = true;
+                } else if (ev.mouse_button == .RIGHT) {
+                    self.right_mouse_released = true;
                 }
             },
             .MOUSE_SCROLL => {
@@ -168,6 +176,8 @@ pub const InputState = struct {
         self.prev_mouse_y = self.mouse_y;
         self.mouse_pressed = false;
         self.mouse_released = false;
+        self.right_mouse_pressed = false;
+        self.right_mouse_released = false;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         self.text_len = 0;

@@ -84,7 +84,33 @@ fn renderNode(
             const color = if (node.spec.muted_text) theme.text_muted else theme.text_primary;
             const slot = slotForStyle(node.spec.text_style);
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
-            renderer.pushText(atlas, slot, rect.x, py, node.textSlice(), color.r, color.g, color.b, color.a);
+            if (node.spec.ellipsis) {
+                renderer.pushTextEllipsis(atlas, slot, rect.x, py, rect.w, node.textSlice(), color.r, color.g, color.b, color.a);
+            } else {
+                renderer.pushText(atlas, slot, rect.x, py, node.textSlice(), color.r, color.g, color.b, color.a);
+            }
+        },
+        .wrapped_text => {
+            const color = if (node.spec.muted_text) theme.text_muted else theme.text_primary;
+            const slot = slotForStyle(node.spec.text_style);
+            const line_h: f32 = switch (node.spec.text_style) {
+                .title => 22.0,
+                .body => 18.0,
+                .caption => 15.0,
+            };
+            const top_pad = (line_h - atlas.capHeightLogical(slot)) * 0.5;
+            renderer.pushTextWrapped(atlas, slot, rect.x, rect.y + top_pad - (atlas.ascentLogical(slot) - atlas.capHeightLogical(slot)), rect.w, line_h, node.valueSlice(), color.r, color.g, color.b, color.a);
+        },
+        .selectable_row => {
+            if (node.spec.selected) {
+                drawFilledRect(renderer, rect, Color.mix(theme.accent, theme.accent_hover, node.hover_t * 0.5));
+            } else if (node.hover_t > 0.01) {
+                drawFilledRect(renderer, rect, Color{ .r = theme.surface_hover.r, .g = theme.surface_hover.g, .b = theme.surface_hover.b, .a = node.hover_t });
+            }
+            const fg = if (node.spec.selected) theme.text_on_accent else theme.text_primary;
+            const slot = slotForStyle(node.spec.text_style);
+            const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
+            renderer.pushTextEllipsis(atlas, slot, rect.x + 8.0, py, @max(0.0, rect.w - 16.0), node.textSlice(), fg.r, fg.g, fg.b, fg.a);
         },
         .separator => {
             drawFilledRect(renderer, .{ .x = rect.x, .y = rect.y + rect.h * 0.5, .w = rect.w, .h = 1.0 }, theme.border);
@@ -419,24 +445,27 @@ fn renderNode(
     if (node.spec.clip_scroll) {
         renderer.popScissor();
 
-        // Draw minimal 4px scrollbar inside the reserved right gutter
+        // Draw interactive scrollbar inside the reserved right gutter
         if (has_scrollbar) {
             const inner_h = @max(0.0, rect.h - node.spec.padding * 2.0);
-            const bar_w: f32 = 4.0;
+            const hi = @max(node.hover_t, node.active_t);
+            const bar_w: f32 = 4.0 + 2.0 * hi;
             const track_x = rect.x + rect.w - bar_w - 2.0;
             const track_y = rect.y + 4.0;
             const track_h = @max(1.0, rect.h - 8.0);
             const ratio = std.math.clamp(inner_h / node.content_h, 0.1, 1.0);
-            const thumb_h = @max(20.0, track_h * ratio);
+            const thumb_h = @min(track_h, @max(20.0, track_h * ratio));
             const max_scroll = @max(1.0, node.content_h - inner_h);
             const scroll_t = std.math.clamp(node.scroll_y / max_scroll, 0.0, 1.0);
-            const thumb_y = track_y + (track_h - thumb_h) * scroll_t;
+            const thumb_y = track_y + @max(0.0, track_h - thumb_h) * scroll_t;
+            const base_c = Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.45 };
+            const active_c = Color{ .r = theme.accent.r, .g = theme.accent.g, .b = theme.accent.b, .a = 0.85 };
             drawFilledRect(renderer, .{
                 .x = track_x,
                 .y = thumb_y,
                 .w = bar_w,
                 .h = thumb_h,
-            }, Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.45 });
+            }, Color.mix(base_c, active_c, hi));
         }
     }
 }
@@ -461,26 +490,71 @@ pub fn renderPopupMenu(
     renderer.pushScissor(.{ .x = sc_x, .y = sc_y, .w = sc_w, .h = sc_h });
 
     const pad_v: f32 = 4.0;
+    var cur_y = cmd.rect.y + pad_v;
     for (0..cmd.item_count) |i| {
+        const rh = cmd.rowHeight(i);
+        if (cmd.separators[i]) {
+            drawFilledRect(renderer, .{
+                .x = cmd.rect.x + 8.0,
+                .y = cur_y + rh * 0.5,
+                .w = @max(0.0, cmd.rect.w - 16.0),
+                .h = 1.0,
+            }, theme.border);
+            cur_y += rh;
+            continue;
+        }
         const item_rect = Rect{
             .x = cmd.rect.x + 2.0,
-            .y = cmd.rect.y + pad_v + @as(f32, @floatFromInt(i)) * cmd.item_h,
+            .y = cur_y,
             .w = @max(0.0, cmd.rect.w - 4.0),
-            .h = cmd.item_h,
+            .h = rh,
         };
-        const is_sel = (i == cmd.selected_idx);
-        const is_hov = (cmd.hovered_idx != null and cmd.hovered_idx.? == i);
+        const is_enabled = cmd.enabled[i];
+        const is_sel = (cmd.selected_idx != null and cmd.selected_idx.? == i);
+        const is_hov = is_enabled and (cmd.hovered_idx != null and cmd.hovered_idx.? == i);
         if (is_sel) {
             drawFilledRect(renderer, item_rect, theme.accent);
         } else if (is_hov) {
             drawFilledRect(renderer, item_rect, theme.surface_hover);
         }
-        const fg = if (is_sel) theme.text_on_accent else theme.text_primary;
+        const fg = if (!is_enabled)
+            Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.55 }
+        else if (is_sel)
+            theme.text_on_accent
+        else
+            theme.text_primary;
         const py = item_rect.y + (item_rect.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
-        renderer.pushText(atlas, .body, item_rect.x + 8.0, py, cmd.itemSlice(i), fg.r, fg.g, fg.b, fg.a);
+        const sc_str = cmd.shortcutSlice(i);
+        var label_max_w = @max(0.0, item_rect.w - 16.0);
+        if (sc_str.len > 0) {
+            const shortcut_w = atlas.measureWidth(.caption, sc_str);
+            const sc_fg = if (is_sel) theme.text_on_accent else theme.text_muted;
+            const shortcut_y = item_rect.y + (item_rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
+            renderer.pushText(atlas, .caption, item_rect.x + item_rect.w - 8.0 - shortcut_w, shortcut_y, sc_str, sc_fg.r, sc_fg.g, sc_fg.b, if (is_enabled) 0.85 else 0.45);
+            label_max_w = @max(0.0, label_max_w - shortcut_w - 12.0);
+        }
+        renderer.pushTextEllipsis(atlas, .body, item_rect.x + 8.0, py, label_max_w, cmd.itemSlice(i), fg.r, fg.g, fg.b, fg.a);
+        cur_y += rh;
     }
 
     renderer.popScissor();
+}
+
+pub fn renderModalTree(
+    tree: *const ui_tree.UiTree,
+    theme: *const style.Theme,
+    atlas: *font_atlas.FontAtlas,
+    renderer: *renderer2d.Renderer2D,
+    logical_w: f32,
+    logical_h: f32,
+    dpi_scale: f32,
+    blink_time: f32,
+    active_preedit: []const u8,
+) void {
+    if (tree.modal_root_idx == ui_tree.null_node) return;
+    renderer.resetScissor();
+    drawFilledRect(renderer, .{ .x = 0.0, .y = 0.0, .w = logical_w, .h = logical_h }, Color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.48 });
+    renderNode(tree, tree.modal_root_idx, theme, atlas, renderer, dpi_scale, blink_time, active_preedit);
 }
 
 pub fn renderTooltip(

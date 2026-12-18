@@ -57,25 +57,36 @@ pub const UiContext = struct {
     logical_w: f32 = 960.0,
     logical_h: f32 = 600.0,
     dt: f32 = 1.0 / 60.0,
+    elapsed_time: f32 = 0.0,
     blink_time: f32 = 0.0,
 
     active_key: u64 = 0,
     hot_key: u64 = 0,
     focused_key: u64 = 0,
+    last_click_key: u64 = 0,
+    last_click_time: f32 = -10.0,
     focus_claimed_this_frame: bool = false,
     ime_caret_valid: bool = false,
     ime_caret_x: f32 = 0.0,
     ime_caret_y: f32 = 0.0,
     ime_caret_h: f32 = 20.0,
 
-    // Hit-test clip stack (paired with beginScrollArea / endScrollArea)
+    // Hit-test clip stack (paired with beginScrollArea / endScrollArea / beginModal)
     clip_stack: [16]Rect = @splat(.{}),
     clip_depth: usize = 0,
     clip_overflow: usize = 0,
 
+    // Modal layer (blocks underlying widgets & renders above main tree, below popups)
+    modal_active_prev_frame: bool = false,
+    modal_active_this_frame: bool = false,
+    modal_dismissed_this_frame: bool = false,
+    in_modal: bool = false,
+
     // Single active Popup/Overlay layer (blocks underlying widgets & draws on top)
     open_popup_key: u64 = 0,
     popup_rect: Rect = .{},
+    popup_anchor_x: f32 = 0.0,
+    popup_anchor_y: f32 = 0.0,
     popup_opened_this_frame: bool = false,
     popup_dismissed_this_frame: bool = false,
     popup_menu: widgets.select.PopupMenuCmd = .{},
@@ -123,10 +134,15 @@ pub const UiContext = struct {
             self.tree.invalidateTextCache();
         }
         self.dt = dt;
+        self.elapsed_time += dt;
         self.blink_time += dt;
         self.hot_key = 0;
         self.focus_claimed_this_frame = false;
         self.ime_caret_valid = false;
+        self.modal_active_prev_frame = self.modal_active_this_frame;
+        self.modal_active_this_frame = false;
+        self.modal_dismissed_this_frame = false;
+        self.in_modal = false;
         self.popup_opened_this_frame = false;
         self.popup_dismissed_this_frame = false;
         self.popup_menu.active = false;
@@ -168,9 +184,22 @@ pub const UiContext = struct {
             self.input.preeditSlice(),
         );
 
-        // Emit queued overlay texts & active popup AFTER UI tree so overlays render on top
+        // Emit queued overlay texts, then modal backdrop/tree, then active popup/tooltip on top
         for (self.overlays[0..self.overlay_count]) |ov| {
             self.renderer.pushText(&self.font_atlas, ui_render.slotForStyle(ov.text_style), ov.x, ov.y, ov.buf[0..ov.len], ov.color.r, ov.color.g, ov.color.b, ov.color.a);
+        }
+        if (self.tree.modal_root_idx != ui_tree.null_node) {
+            ui_render.renderModalTree(
+                &self.tree,
+                &self.theme,
+                &self.font_atlas,
+                &self.renderer,
+                self.logical_w,
+                self.logical_h,
+                self.dpi_scale,
+                self.blink_time,
+                self.input.preeditSlice(),
+            );
         }
         if (self.popup_menu.active) {
             ui_render.renderPopupMenu(&self.popup_menu, &self.theme, &self.font_atlas, &self.renderer, self.dpi_scale);
@@ -208,6 +237,15 @@ pub const UiContext = struct {
         }
     }
 
+    pub fn pushUnclippedHitClip(self: *UiContext, rect: Rect) void {
+        if (self.clip_depth < self.clip_stack.len) {
+            self.clip_stack[self.clip_depth] = rect;
+            self.clip_depth += 1;
+        } else {
+            self.clip_overflow += 1;
+        }
+    }
+
     pub fn popHitClip(self: *UiContext) void {
         if (self.clip_overflow > 0) {
             self.clip_overflow -= 1;
@@ -231,11 +269,14 @@ pub const UiContext = struct {
 
     pub fn isPointerCaptured(self: *const UiContext) bool {
         return self.active_key != 0 or self.hot_key != 0 or
-            self.open_popup_key != 0 or self.popup_dismissed_this_frame;
+            self.open_popup_key != 0 or self.popup_dismissed_this_frame or
+            self.modal_active_this_frame or self.modal_dismissed_this_frame;
     }
 
     pub fn isKeyboardCaptured(self: *const UiContext) bool {
-        return self.focused_key != 0 or self.open_popup_key != 0 or self.popup_dismissed_this_frame;
+        return self.focused_key != 0 or self.open_popup_key != 0 or
+            self.popup_dismissed_this_frame or
+            self.modal_active_this_frame or self.modal_dismissed_this_frame;
     }
 
     pub fn hasPendingImeActivity() bool {
@@ -283,7 +324,8 @@ pub const UiContext = struct {
         // When a popup is open, block all underlying widgets so clicking outside only dismisses the popup
         const blocked_by_popup = self.popup_dismissed_this_frame or
             (self.open_popup_key != 0 and self.open_popup_key != node.key);
-        const hovered = can_hit and !blocked_by_popup and !clipped_hit.isEmpty() and
+        const blocked_by_modal = (self.modal_active_prev_frame or self.modal_active_this_frame or self.modal_dismissed_this_frame) and !self.in_modal;
+        const hovered = can_hit and !blocked_by_popup and !blocked_by_modal and !clipped_hit.isEmpty() and
             clipped_hit.containsPoint(self.input.mouse_x, self.input.mouse_y);
 
         if (hovered and (self.active_key == 0 or self.active_key == node.key)) {
@@ -331,6 +373,18 @@ pub const UiContext = struct {
     pub fn endScrollArea(self: *UiContext) void {
         widgets.layout.endScrollArea(self);
     }
+    pub fn beginVirtualList(self: *UiContext, id: []const u8, total_count: usize, row_h: f32, opts: ContainerOpts) widgets.layout.VirtualListRange {
+        return widgets.layout.beginVirtualList(self, id, total_count, row_h, opts);
+    }
+    pub fn endVirtualList(self: *UiContext, range: widgets.layout.VirtualListRange) void {
+        widgets.layout.endVirtualList(self, range);
+    }
+    pub fn beginModal(self: *UiContext, id: []const u8, title: []const u8, open: *bool, width: f32, height: f32) bool {
+        return widgets.layout.beginModal(self, id, title, open, width, height);
+    }
+    pub fn endModal(self: *UiContext) void {
+        widgets.layout.endModal(self);
+    }
     pub fn endContainer(self: *UiContext) void {
         widgets.layout.endContainer(self);
     }
@@ -346,6 +400,15 @@ pub const UiContext = struct {
 
     pub fn label(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
         widgets.display.label(self, id_with_salt, text, text_style, muted);
+    }
+    pub fn labelEllipsis(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+        widgets.display.labelEllipsis(self, id_with_salt, text, text_style, muted);
+    }
+    pub fn textWrapped(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+        widgets.display.textWrapped(self, id_with_salt, text, text_style, muted);
+    }
+    pub fn selectableRow(self: *UiContext, id_with_salt: []const u8, text: []const u8, selected: bool) widgets.display.RowResult {
+        return widgets.display.selectableRow(self, id_with_salt, text, selected);
     }
     pub fn section(self: *UiContext, title: []const u8) void {
         widgets.display.section(self, title);
@@ -395,6 +458,9 @@ pub const UiContext = struct {
     }
     pub fn select(self: *UiContext, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool {
         return widgets.select.select(self, label_with_salt, items, active_idx);
+    }
+    pub fn contextMenu(self: *UiContext, id: []const u8, items: []const widgets.select.MenuItem) ?usize {
+        return widgets.select.contextMenu(self, id, items);
     }
     pub fn textInput(self: *UiContext, label_with_salt: []const u8, buf: []u8, len: *usize) bool {
         return widgets.text_input.textInput(self, label_with_salt, buf, len);

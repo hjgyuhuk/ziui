@@ -84,7 +84,8 @@ pub fn textInput(ctx: *UiContext, label_with_salt: []const u8, buf: []u8, len: *
             cursor = input.hitTestCaretOffset(&ctx.font_atlas, .body, edit_buf[0..len.*], local_x);
         }
 
-        is_focused = (ctx.focused_key == node.key);
+        const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
+        is_focused = !modal_blocked and (ctx.focused_key == node.key);
         if (is_focused) {
             if (ctx.input.enter_pressed or ctx.input.escape_pressed) {
                 ctx.focused_key = 0;

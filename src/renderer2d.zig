@@ -590,6 +590,162 @@ pub const Renderer2D = struct {
         }
     }
 
+    /// Draws single-line text, truncating at a UTF-8 codepoint boundary with "..." if wider than `max_w`.
+    pub fn pushTextEllipsis(
+        self: *Renderer2D,
+        atlas: *font_atlas.FontAtlas,
+        slot: font_atlas.FontSlot,
+        x: f32,
+        top_y: f32,
+        max_w: f32,
+        text: []const u8,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) void {
+        if (!atlas.ready or text.len == 0 or max_w <= 1.0) return;
+        if (atlas.measureWidth(slot, text) <= max_w) {
+            self.pushText(atlas, slot, x, top_y, text, r, g, b, a);
+            return;
+        }
+
+        const dots = "...";
+        const dots_w = atlas.measureWidth(slot, dots);
+        if (dots_w >= max_w) {
+            self.pushText(atlas, slot, x, top_y, ".", r, g, b, a);
+            return;
+        }
+
+        const budget = max_w - dots_w;
+        const inv_dpi = 1.0 / atlas.dpi_scale;
+        var w: f32 = 0.0;
+        var fit_end: usize = 0;
+        var i: usize = 0;
+        while (i < text.len) {
+            const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
+                i += 1;
+                continue;
+            };
+            if (i + seq_len > text.len) break;
+            const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+                i += 1;
+                continue;
+            };
+            const adv = if (atlas.ensureGlyph(slot, cp)) |g_info| g_info.advance_x_px * inv_dpi else 0.0;
+            if (w + adv > budget) break;
+            w += adv;
+            i += seq_len;
+            fit_end = i;
+        }
+
+        if (fit_end > 0) {
+            self.pushText(atlas, slot, x, top_y, text[0..fit_end], r, g, b, a);
+        }
+        self.pushText(atlas, slot, x + w, top_y, dots, r, g, b, a);
+    }
+
+    pub const WrappedLine = struct {
+        end: usize,
+        next_start: usize,
+    };
+
+    /// Computes the next UTF-8 wrapped line slice starting at `start` within `max_w`.
+    /// Prefers breaking at ASCII whitespace; falls back to codepoint boundary for CJK / long paths.
+    pub fn nextWrappedLine(
+        atlas: *font_atlas.FontAtlas,
+        slot: font_atlas.FontSlot,
+        text: []const u8,
+        start: usize,
+        max_w: f32,
+    ) WrappedLine {
+        if (start >= text.len) return .{ .end = text.len, .next_start = text.len };
+        const inv_dpi = 1.0 / atlas.dpi_scale;
+        const limit = @max(16.0, max_w);
+
+        var w: f32 = 0.0;
+        var i = start;
+        var last_space_pos: ?usize = null;
+        var last_space_next: usize = start;
+
+        while (i < text.len) {
+            if (text[i] == '\n') {
+                return .{ .end = i, .next_start = i + 1 };
+            }
+            const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
+                i += 1;
+                continue;
+            };
+            if (i + seq_len > text.len) break;
+            const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+                i += 1;
+                continue;
+            };
+            const adv = if (atlas.ensureGlyph(slot, cp)) |g_info| g_info.advance_x_px * inv_dpi else 0.0;
+            if (w + adv > limit and i > start) {
+                if (last_space_pos) |sp| {
+                    return .{ .end = sp, .next_start = last_space_next };
+                }
+                return .{ .end = i, .next_start = i };
+            }
+            if (cp == ' ' or cp == '\t') {
+                last_space_pos = i;
+                last_space_next = i + seq_len;
+            }
+            w += adv;
+            i += seq_len;
+        }
+        return .{ .end = text.len, .next_start = text.len };
+    }
+
+    pub fn measureWrappedHeight(
+        atlas: *font_atlas.FontAtlas,
+        slot: font_atlas.FontSlot,
+        text: []const u8,
+        max_w: f32,
+        line_h: f32,
+    ) f32 {
+        if (text.len == 0) return line_h;
+        var lines: usize = 0;
+        var pos: usize = 0;
+        while (pos < text.len and lines < 64) {
+            const seg = nextWrappedLine(atlas, slot, text, pos, max_w);
+            lines += 1;
+            if (seg.next_start <= pos) break;
+            pos = seg.next_start;
+        }
+        return @as(f32, @floatFromInt(@max(@as(usize, 1), lines))) * line_h;
+    }
+
+    pub fn pushTextWrapped(
+        self: *Renderer2D,
+        atlas: *font_atlas.FontAtlas,
+        slot: font_atlas.FontSlot,
+        x: f32,
+        top_y: f32,
+        max_w: f32,
+        line_h: f32,
+        text: []const u8,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) void {
+        if (!atlas.ready or text.len == 0 or max_w <= 4.0) return;
+        var pos: usize = 0;
+        var line_idx: usize = 0;
+        while (pos < text.len and line_idx < 64) {
+            const seg = nextWrappedLine(atlas, slot, text, pos, max_w);
+            if (seg.end > pos) {
+                const y = top_y + @as(f32, @floatFromInt(line_idx)) * line_h;
+                self.pushText(atlas, slot, x, y, text[pos..seg.end], r, g, b, a);
+            }
+            line_idx += 1;
+            if (seg.next_start <= pos) break;
+            pos = seg.next_start;
+        }
+    }
+
     /// Uploads vertex buffer & any dirty glyph atlas rows BEFORE sg.beginPass().
     pub fn upload(self: *Renderer2D, atlas: *font_atlas.FontAtlas) void {
         if (!self.ready) return;

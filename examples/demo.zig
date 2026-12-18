@@ -31,6 +31,12 @@ const AppState = struct {
     step_subdiv: i32 = 4,
     seg_mode: usize = 0,
     preset_idx: usize = 1,
+
+    // Virtual list, context menu & modal showcase state
+    list_selected: usize = 2,
+    list_action_buf: [64]u8 = undefined,
+    list_action_len: usize = 0,
+    show_modal: bool = false,
 };
 
 var app_state: AppState = .{};
@@ -39,6 +45,13 @@ fn initDefaultTitle() void {
     const default_title = "ziui Showcase";
     @memcpy(app_state.title_buf[0..default_title.len], default_title);
     app_state.title_len = default_title.len;
+    setListAction("Right-click or double-click a row");
+}
+
+fn setListAction(msg: []const u8) void {
+    const n = @min(msg.len, app_state.list_action_buf.len);
+    @memcpy(app_state.list_action_buf[0..n], msg[0..n]);
+    app_state.list_action_len = n;
 }
 
 fn nextRandomFloat(state: *u64) f32 {
@@ -172,25 +185,54 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, dt: f32, fb_w:
     ctx.endContainer();
 
     // Top-level navigation tabs (switching tabs automatically prunes inactive subtree)
-    const tab_names = [_][]const u8{ "Scene", "Widgets" };
+    const tab_names = [_][]const u8{ "Scene", "Widgets", "List" };
     _ = ctx.tabs("main_tabs", &tab_names, &app_state.active_tab);
 
-    ctx.beginScrollArea("sidebar_scroll", .{
-        .size_x = .{ .grow = 1.0 },
-        .size_y = .{ .grow = 1.0 },
-        .gap = 8.0,
-    });
-    if (app_state.active_tab == 0) {
-        buildSceneTab(ctx, dt, fb_w, fb_h);
+    if (app_state.active_tab == 2) {
+        buildListTab(ctx);
     } else {
-        buildWidgetsTab(ctx);
+        ctx.beginScrollArea("sidebar_scroll", .{
+            .size_x = .{ .grow = 1.0 },
+            .size_y = .{ .grow = 1.0 },
+            .gap = 8.0,
+        });
+        if (app_state.active_tab == 0) {
+            buildSceneTab(ctx, dt, fb_w, fb_h);
+        } else {
+            buildWidgetsTab(ctx);
+        }
+        ctx.endScrollArea();
     }
-    ctx.endScrollArea();
 
     ctx.label("footer_hint", "[Space] Pause  [R] Reset", .caption, true);
     ctx.endContainer();
 
     _ = ctx.verticalSplitter("main_splitter", &app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
+
+    // Centered modal dialog (rendered above main UI & canvas)
+    if (ctx.beginModal("confirm_modal", "Confirm Action", &app_state.show_modal, 340.0, 184.0)) {
+        var msg_buf: [192]u8 = undefined;
+        const msg = ziui.formatLabel(
+            &msg_buf,
+            "Apply action to item #{d}? This modal locks background controls and closes with Esc. 支持中文自动折行显示。",
+            .{app_state.list_selected + 1},
+            "Confirm action?",
+        );
+        ctx.textWrapped("modal_desc", msg, .body, false);
+        ctx.spacer("modal_flex", .{ .grow = 1.0 });
+        ctx.beginRow("modal_actions", .{ .size_y = .{ .pixels = 28.0 }, .gap = 8.0 });
+        if (ctx.button("Cancel##modal", false)) {
+            app_state.show_modal = false;
+            setListAction("Modal cancelled");
+        }
+        if (ctx.button("Confirm##modal", true)) {
+            app_state.show_modal = false;
+            var act_buf: [64]u8 = undefined;
+            setListAction(ziui.formatLabel(&act_buf, "Confirmed item #{d}", .{app_state.list_selected + 1}, "Confirmed"));
+        }
+        ctx.endContainer();
+        ctx.endModal();
+    }
 }
 
 fn buildSceneTab(ctx: *ziui.Context, dt: f32, fb_w: i32, fb_h: i32) void {
@@ -289,6 +331,57 @@ fn buildWidgetsTab(ctx: *ziui.Context) void {
     ctx.section("DROPDOWN SELECT");
     const presets = [_][]const u8{ "1280 x 720 (HD)", "1920 x 1080 (FHD)", "2560 x 1440 (QHD)", "3840 x 2160 (4K)", "Custom" };
     _ = ctx.select("Resolution Preset", &presets, &app_state.preset_idx);
+}
+
+fn buildListTab(ctx: *ziui.Context) void {
+    ctx.section("VIRTUAL LIST (10,000 ITEMS)");
+    ctx.labelEllipsis("long_path", "/workspace/assets/textures/environment/skybox_hdr_4k_final_v2.png", .caption, true);
+
+    const range = ctx.beginVirtualList("vlist_demo", 10_000, 24.0, .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .grow = 1.0 },
+        .padding = 4.0,
+        .gap = 2.0,
+        .draw_surface_bg = true,
+        .draw_border = true,
+    });
+    for (range.first..range.last) |row_idx| {
+        var id_buf: [24]u8 = undefined;
+        var label_buf: [64]u8 = undefined;
+        const row_id = ziui.formatLabel(&id_buf, "row##{d}", .{row_idx}, "row");
+        const row_text = ziui.formatLabel(&label_buf, "#{d:0>5}  log_entry_subsystem_frame_event.zig", .{row_idx + 1}, "item");
+        const res = ctx.selectableRow(row_id, row_text, app_state.list_selected == row_idx);
+        if (res.clicked or res.right_clicked) {
+            app_state.list_selected = row_idx;
+        }
+        if (res.double_clicked) {
+            app_state.show_modal = true;
+        }
+    }
+    ctx.endVirtualList(range);
+
+    const menu_items = [_]ziui.MenuItem{
+        .{ .label = "Inspect Item", .shortcut = "Enter" },
+        .{ .label = "Copy Index", .shortcut = "Cmd+C" },
+        .{ .separator = true },
+        .{ .label = "Archive (Disabled)", .enabled = false },
+        .{ .label = "Confirm Action...", .shortcut = "Del" },
+    };
+    if (ctx.contextMenu("vlist_ctx_menu", &menu_items)) |picked| {
+        var act_buf: [64]u8 = undefined;
+        switch (picked) {
+            0 => setListAction(ziui.formatLabel(&act_buf, "Inspected #{d}", .{app_state.list_selected + 1}, "Inspected")),
+            1 => setListAction(ziui.formatLabel(&act_buf, "Copied #{d}", .{app_state.list_selected + 1}, "Copied")),
+            4 => app_state.show_modal = true,
+            else => {},
+        }
+    }
+
+    ctx.textWrapped("list_status", app_state.list_action_buf[0..app_state.list_action_len], .caption, true);
+
+    if (ctx.button("Open Modal Dialog", false)) {
+        app_state.show_modal = true;
+    }
 }
 
 fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {

@@ -74,6 +74,8 @@ pub const WidgetKind = enum {
     text_input,
     badge,
     image_box,
+    selectable_row,
+    wrapped_text,
 };
 
 pub const Tone = enum {
@@ -112,6 +114,7 @@ pub const NodeSpec = struct {
     clip_scroll: bool = false,
     text_style: TextStyle = .body,
     muted_text: bool = false,
+    ellipsis: bool = false,
     selected: bool = false,
     checked: bool = false,
     focused: bool = false,
@@ -278,6 +281,7 @@ pub const UiTree = struct {
     frame_idx: u64 = 0,
     text_cache_epoch: u32 = 1,
     root_idx: NodeIdx = null_node,
+    modal_root_idx: NodeIdx = null_node,
     last_acquired: NodeIdx = null_node,
     parent_stack: [max_parent_depth]NodeIdx = @splat(null_node),
     parent_depth: usize = 0,
@@ -292,6 +296,7 @@ pub const UiTree = struct {
     pub fn beginFrame(self: *UiTree, root_rect: Rect) void {
         self.frame_idx += 1;
         self.parent_depth = 0;
+        self.modal_root_idx = null_node;
         self.last_acquired = null_node;
         self.stats.text_cache_hits = 0;
         self.stats.text_cache_misses = 0;
@@ -307,6 +312,19 @@ pub const UiTree = struct {
             self.nodes[self.root_idx].rect = root_rect;
             self.pushParent(self.root_idx);
         }
+    }
+
+    /// Acquires a detached root container for a modal dialog rendered above the main UI tree.
+    pub fn beginModalRoot(self: *UiTree, id: []const u8, modal_rect: Rect, spec: NodeSpec) NodeIdx {
+        const key = hashBytes(0x9E3779B97F4A7C15, id);
+        const idx = self.acquireNodeWithKey(key, spec, false);
+        if (idx != null_node) {
+            self.nodes[idx].rect = modal_rect;
+            self.modal_root_idx = idx;
+            self.last_acquired = idx;
+            self.pushParent(idx);
+        }
+        return idx;
     }
 
     pub fn currentParent(self: *const UiTree) NodeIdx {
@@ -453,8 +471,12 @@ pub const UiTree = struct {
 
     /// Computes screen-space Rects top-down for the current frame's tree.
     pub fn layoutTree(self: *UiTree) void {
-        if (self.root_idx == null_node) return;
-        self.layoutChildren(self.root_idx);
+        if (self.root_idx != null_node) {
+            self.layoutChildren(self.root_idx);
+        }
+        if (self.modal_root_idx != null_node) {
+            self.layoutChildren(self.modal_root_idx);
+        }
     }
 
     fn layoutChildren(self: *UiTree, parent_idx: NodeIdx) void {

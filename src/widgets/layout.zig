@@ -50,6 +50,15 @@ pub fn beginCard(ctx: *UiContext, id: []const u8, size_y: SizeSpec) void {
     });
 }
 
+pub const VirtualListRange = struct {
+    first: usize = 0,
+    last: usize = 0,
+    top_pad: f32 = 0.0,
+    bottom_pad: f32 = 0.0,
+    row_h: f32 = 24.0,
+    gap: f32 = 0.0,
+};
+
 /// Vertically scrollable, scissor-clipped container. Mouse wheel scrolls when hovered.
 pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) void {
     const idx = ctx.tree.acquireNode(id, .{
@@ -74,7 +83,9 @@ pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) voi
             clip_rect = node.rect;
         }
         const visible = clip_rect.intersect(ctx.currentHitClip());
+        const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
         const hovered = can_hit and
+            !modal_blocked and
             ctx.open_popup_key == 0 and
             !visible.isEmpty() and
             visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y);
@@ -86,7 +97,39 @@ pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) voi
             ctx.input.scroll_y = 0.0;
         }
         if (can_hit and node.hasVerticalScrollbar()) {
+            const inner_h = @max(0.0, node.rect.h - opts.padding * 2.0);
+            const max_scroll = @max(1.0, node.content_h - inner_h);
+            const track_hit = ui_tree.Rect{
+                .x = node.rect.x + node.rect.w - ui_tree.scrollbar_gutter,
+                .y = node.rect.y + 4.0,
+                .w = ui_tree.scrollbar_gutter,
+                .h = @max(1.0, node.rect.h - 8.0),
+            };
+            const ratio = std.math.clamp(inner_h / node.content_h, 0.1, 1.0);
+            const thumb_h = @min(track_hit.h, @max(20.0, track_hit.h * ratio));
+            const travel = @max(1.0, track_hit.h - thumb_h);
+            const thumb_y = track_hit.y + @max(0.0, track_hit.h - thumb_h) * std.math.clamp(node.scroll_y / max_scroll, 0.0, 1.0);
+
+            const sb_sig = ctx.interactWithNode(idx, track_hit);
+            if (sb_sig.pressed) {
+                if (ctx.input.mouse_y >= thumb_y and ctx.input.mouse_y <= thumb_y + thumb_h) {
+                    // Preserve grab offset inside thumb (reuse idle scroll_x on vertical scroll container)
+                    node.scroll_x = ctx.input.mouse_y - thumb_y;
+                } else {
+                    // Track click jumps thumb center directly under pointer and allows immediate drag
+                    node.scroll_x = thumb_h * 0.5;
+                    const t = std.math.clamp((ctx.input.mouse_y - node.scroll_x - track_hit.y) / travel, 0.0, 1.0);
+                    node.scroll_y = t * max_scroll;
+                }
+            } else if (sb_sig.dragging) {
+                const t = std.math.clamp((ctx.input.mouse_y - node.scroll_x - track_hit.y) / travel, 0.0, 1.0);
+                node.scroll_y = t * max_scroll;
+            }
+
             clip_rect.w = @max(0.0, clip_rect.w - ui_tree.scrollbar_gutter);
+        } else {
+            node.hover_t = 0.0;
+            node.active_t = 0.0;
         }
     }
 
@@ -97,6 +140,143 @@ pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) voi
 pub fn endScrollArea(ctx: *UiContext) void {
     ctx.tree.popParent();
     ctx.popHitClip();
+}
+
+/// Virtualized scroll list that only instantiates visible rows `[first, last)`.
+/// Supports tens of thousands of items while staying well within `max_nodes`.
+pub fn beginVirtualList(
+    ctx: *UiContext,
+    id: []const u8,
+    total_count: usize,
+    row_h: f32,
+    opts: ContainerOpts,
+) VirtualListRange {
+    beginScrollArea(ctx, id, opts);
+
+    const safe_row_h = @max(12.0, row_h);
+    const gap = @max(0.0, opts.gap);
+    const stride = safe_row_h + gap;
+
+    var scroll_y: f32 = 0.0;
+    var view_h: f32 = 240.0;
+    const parent_idx = ctx.tree.currentParent();
+    if (parent_idx != ui_tree.null_node) {
+        const node = &ctx.tree.nodes[parent_idx];
+        scroll_y = @max(0.0, node.scroll_y);
+        if (node.hasLayoutFromPrevFrame(ctx.tree.frame_idx) and node.rect.h > 1.0) {
+            view_h = @max(safe_row_h, node.rect.h - opts.padding * 2.0);
+        } else if (opts.size_y == .pixels and opts.size_y.pixels > 1.0) {
+            view_h = @max(safe_row_h, opts.size_y.pixels - opts.padding * 2.0);
+        }
+    }
+
+    if (total_count == 0) {
+        return .{ .first = 0, .last = 0, .row_h = safe_row_h, .gap = gap };
+    }
+
+    const raw_first: usize = @intFromFloat(@floor(scroll_y / stride));
+    const first = @min(total_count, if (raw_first > 0) raw_first - 1 else 0);
+    const visible_rows: usize = @intFromFloat(@ceil(view_h / stride));
+    // Overscan by 2 rows below and cap to protect node pool in extreme viewports
+    const last = @min(total_count, first + @min(@as(usize, 128), visible_rows + 3));
+
+    const top_pad = if (first > 0)
+        @max(0.0, @as(f32, @floatFromInt(first)) * stride - gap)
+    else
+        0.0;
+    const rem = total_count - last;
+    const bottom_pad = if (rem > 0)
+        @max(0.0, @as(f32, @floatFromInt(rem)) * stride - gap)
+    else
+        0.0;
+
+    if (first > 0) {
+        spacer(ctx, "__vlist_top", .{ .pixels = top_pad });
+    }
+
+    return .{
+        .first = first,
+        .last = last,
+        .top_pad = top_pad,
+        .bottom_pad = bottom_pad,
+        .row_h = safe_row_h,
+        .gap = gap,
+    };
+}
+
+pub fn endVirtualList(ctx: *UiContext, range: VirtualListRange) void {
+    if (range.bottom_pad > 0.0) {
+        spacer(ctx, "__vlist_bot", .{ .pixels = range.bottom_pad });
+    }
+    endScrollArea(ctx);
+}
+
+/// Centered modal dialog rendered above the main UI tree with a dimmed backdrop.
+/// Blocks underlying UI & canvas interaction while open; closes on Escape when no popup/input is active.
+pub fn beginModal(
+    ctx: *UiContext,
+    id: []const u8,
+    title: []const u8,
+    open: *bool,
+    width: f32,
+    height: f32,
+) bool {
+    if (!open.*) return false;
+
+    if (!ctx.modal_active_prev_frame) {
+        // Clear any lingering background focus/popup/drag state when modal first opens
+        ctx.focused_key = 0;
+        ctx.open_popup_key = 0;
+        ctx.popup_rect = .{};
+        ctx.active_key = 0;
+    }
+
+    if (ctx.input.escape_pressed and
+        ctx.open_popup_key == 0 and
+        !ctx.popup_dismissed_this_frame and
+        ctx.focused_key == 0)
+    {
+        open.* = false;
+        ctx.modal_dismissed_this_frame = true;
+        return false;
+    }
+
+    const w = std.math.clamp(width, 200.0, @max(200.0, ctx.logical_w - 32.0));
+    const h = std.math.clamp(height, 120.0, @max(120.0, ctx.logical_h - 32.0));
+    const rect = ui_tree.Rect{
+        .x = @round((ctx.logical_w - w) * 0.5),
+        .y = @round((ctx.logical_h - h) * 0.5),
+        .w = w,
+        .h = h,
+    };
+
+    if (ctx.tree.beginModalRoot(id, rect, .{
+        .kind = .container,
+        .axis = .vertical,
+        .size_x = .{ .pixels = w },
+        .size_y = .{ .pixels = h },
+        .padding = 14.0,
+        .gap = 10.0,
+        .draw_bg = true,
+        .draw_border = true,
+    }) == ui_tree.null_node) {
+        return false;
+    }
+    ctx.modal_active_this_frame = true;
+    ctx.in_modal = true;
+    ctx.pushUnclippedHitClip(rect);
+
+    if (title.len > 0) {
+        ctx.label("__modal_title", title, .title, false);
+        separator(ctx, "__modal_sep");
+    }
+    return true;
+}
+
+pub fn endModal(ctx: *UiContext) void {
+    ctx.tree.popParent();
+    ctx.popHitClip();
+    ctx.in_modal = false;
 }
 
 pub fn endContainer(ctx: *UiContext) void {

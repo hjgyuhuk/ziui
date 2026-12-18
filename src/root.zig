@@ -16,6 +16,9 @@ pub const Theme = style.Theme;
 pub const ThemeMode = style.ThemeMode;
 pub const ContainerOpts = style.ContainerOpts;
 pub const InputState = input.InputState;
+pub const VirtualListRange = widgets.layout.VirtualListRange;
+pub const RowResult = widgets.display.RowResult;
+pub const MenuItem = widgets.select.MenuItem;
 
 pub const Rect = ui_tree.Rect;
 pub const Axis = ui_tree.Axis;
