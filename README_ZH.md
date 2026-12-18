@@ -23,8 +23,8 @@
   - 多语言支持：`##stable_id` 稳定节点 key 解耦、`ctx.setLocale()` 语言感知 CJK 异体字回退（macOS `CoreText` + Linux `Fontconfig` `FC_LANG` / `.ttc` `FC_INDEX`）与零分配 `UiStrings` 内置文案覆盖
   - 原生中文 IME（macOS `NSTextInputClient`、Linux Wayland `zwp_text_input_v3`）与原生文件打开/保存对话框（macOS `NSOpenPanel`/`NSSavePanel`、Linux `xdg-desktop-portal` D-Bus）
 - **内置组件与键盘交互**（`src/widgets/`）
-  - 容器与布局：`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`windowTitleBar`（CSD 回退）、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
-  - 展示、导航与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`spinner`、`badge`、`banner` / `dismissibleBanner`、`navItem` / `navItemWithBadge`、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
+  - 容器与布局：`NavShell`（零分配 Header + 可伸缩侧边栏 + 横滑内容区 + TabBar 骨架）、`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`windowTitleBar`（CSD 回退）、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
+  - 展示、导航与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`spinner`、`badge`、`banner` / `dismissibleBanner`、`navItem` / `navItemWithBadge` / `navItemWithIcon`（`NavIcon`）、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
   - 交互与菜单：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（支持 `↑`/`↓` + `Enter`）、`beginMenuBar` / `endMenuBar` / `beginMenu`、`menuButton`、`contextMenu`、`textInput` / `textInputWithPlaceholder` / `searchInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
 - **可插拔 2D 动效协议**（`src/motion/`，[doc/MOTION.md](doc/MOTION.md)）
   - 基于 Client ↔ Protocol ↔ Compositor 分层与零分配 `MotionEngine` VTable（`approach`、`evalPose`、`defaultDuration`）；通过 `ctx.motion` 一键热插拔（内置 `ziui.motion.basic`、`ziui.motion.wp` Metro 后端、`ziui.motion.none`、`BasicConfig`/`WpConfig` 或自定义后端），零 `UiNode`/Shader 侵入
@@ -51,7 +51,7 @@
 │   ├── style.zig                # Color、Theme（Dark/Light）、UiStrings、工具函数
 │   ├── input.zig                # InputState、统一 Event 适配与 UTF-8 编辑
 │   ├── font_atlas.zig           # 共享 R8 多字号动态图集（DPI 与多语言感知）
-│   ├── widgets/                 # 控件目录（layout / display / controls / select / text_input）
+│   ├── widgets/                 # 控件目录（layout / display / controls / select / text_input / nav_shell）
 │   ├── motion/                  # 2D 动效协议与内置后端（basic / wp / none）
 │   ├── font_backend/            # macOS / Linux / Windows 字体后端
 │   └── platform/                # 统一窗口层（sokol_app / Linux 原生 Wayland）、IME、文件对话框

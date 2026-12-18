@@ -23,8 +23,8 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
   - Locale-aware CJK variant fallback via `ctx.setLocale()` (`CoreText` `CTFontCreateUIFontForLanguage`/`CTFontCreateForStringWithLanguage` on macOS, `Fontconfig` `FC_LANG` + `.ttc` `FC_INDEX` on Linux), stable `##id` key decoupling, and zero-allocation `UiStrings` overrides
   - Native CJK IME on macOS (`NSTextInputClient`) and Linux Wayland (`zwp_text_input_v3`), plus native file open/save dialogs (`NSOpenPanel`/`NSSavePanel` on macOS, `xdg-desktop-portal` D-Bus on Linux)
 - **Built-in Widgets & Interaction** (`src/widgets/`)
-  - Layout & Containers: `beginColumn`, `beginRow`, `beginCard`, `beginScrollArea` / `endScrollArea` (reserved right gutter, draggable thumb), `beginVirtualList` / `endVirtualList`, `beginModal` / `endModal`, `windowTitleBar` (CSD fallback), `endContainer`, `verticalSplitter`, `horizontalSplitter`, `spacer`, `separator`
-  - Display, Navigation & Diagnostics: `label`, `labelEllipsis`, `textWrapped`, `section`, `metricRow`, `progressBar`, `spinner`, `badge`, `banner` / `dismissibleBanner`, `navItem` / `navItemWithBadge`, `image`, `selectableRow`, `treeNode`, `tableHeader` / `tableRow`, `tooltip`, `showToast`, `perfPanel`, `perfOverlay`
+  - Layout & Containers: `NavShell` (zero-allocation header/collapsible pane/animated content/tabBar skeleton), `beginColumn`, `beginRow`, `beginCard`, `beginScrollArea` / `endScrollArea` (reserved right gutter, draggable thumb), `beginVirtualList` / `endVirtualList`, `beginModal` / `endModal`, `windowTitleBar` (CSD fallback), `endContainer`, `verticalSplitter`, `horizontalSplitter`, `spacer`, `separator`
+  - Display, Navigation & Diagnostics: `label`, `labelEllipsis`, `textWrapped`, `section`, `metricRow`, `progressBar`, `spinner`, `badge`, `banner` / `dismissibleBanner`, `navItem` / `navItemWithBadge` / `navItemWithIcon` (`NavIcon`), `image`, `selectableRow`, `treeNode`, `tableHeader` / `tableRow`, `tooltip`, `showToast`, `perfPanel`, `perfOverlay`
   - Controls & Menus: `button`, `toggle`, `checkbox`, `radio`, `tabs`, `segmented`, `collapsibleHeader`, `stepperInt`, `slider`, `select` (`↑`/`↓` + `Enter`), `beginMenuBar` / `endMenuBar` / `beginMenu`, `menuButton`, `contextMenu`, `textInput` / `textInputWithPlaceholder` / `searchInput` (UTF-8, click/drag & `Shift`+arrow selection, `Cmd/Ctrl+A/C/V/X` clipboard, `Tab`/`Shift+Tab` focus cycling), plus nested `beginDisabled` / `endDisabled` and `handleListNav`
 - **Pluggable 2D Motion Protocol** (`src/motion/`, [doc/MOTION.md](doc/MOTION.md))
   - Client ↔ Protocol ↔ Compositor separation via zero-allocation `MotionEngine` VTable (`approach`, `evalPose`, `defaultDuration`); hot-swappable on `ctx.motion` (`ziui.motion.basic`, `ziui.motion.wp` Metro backend, `ziui.motion.none`, `BasicConfig`/`WpConfig`, or custom backends) with zero `UiNode`/shader changes
@@ -51,7 +51,7 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
 │   ├── style.zig                # Color, Theme (Dark/Light), UiStrings, math helpers
 │   ├── input.zig                # InputState, unified Event handler, UTF-8 editing
 │   ├── font_atlas.zig           # Shared R8 multi-size dynamic glyph atlas (DPI & locale aware)
-│   ├── widgets/                 # Modular widgets (layout / display / controls / select / text_input)
+│   ├── widgets/                 # Modular widgets (layout / display / controls / select / text_input / nav_shell)
 │   ├── motion/                  # 2D motion protocol & built-in backends (basic / wp / none)
 │   ├── font_backend/            # macOS / Linux / Windows font backends
 │   └── platform/                # Window abstraction (sokol_app / native Linux Wayland), IME, file dialogs
