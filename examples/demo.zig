@@ -117,15 +117,17 @@ fn frame() void {
         app_state.params.phase += dt * app_state.params.spin_speed;
     }
 
+    const csd_h: f32 = if (win.usesClientSideDecoration()) ziui.widgets.layout.csd_titlebar_height else 0.0;
     const menu_bar_h: f32 = 28.0;
+    const top_bar_h: f32 = csd_h + menu_bar_h;
     const panel_w = std.math.clamp(app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
     const splitter_w: f32 = 6.0;
     const left_offset: f32 = if (app_state.sidebar_open) panel_w + splitter_w else 0.0;
     const canvas_rect = ziui.Rect{
         .x = left_offset,
-        .y = menu_bar_h,
+        .y = top_bar_h,
         .w = @max(0.0, logical_w - left_offset),
-        .h = @max(0.0, logical_h - menu_bar_h),
+        .h = @max(0.0, logical_h - top_bar_h),
     };
 
     const bg = app_state.ui_ctx.theme.canvas_bg;
@@ -136,6 +138,7 @@ fn frame() void {
     // 1) Build & upload ziui retained-cache tree across full window
     app_state.ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
     app_state.ui_ctx.beginColumn("app_shell", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
+    _ = app_state.ui_ctx.windowTitleBar("csd_titlebar", "ziui Demo");
     buildMenuBar(&app_state.ui_ctx);
     app_state.ui_ctx.beginRow("workspace_row", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
     if (app_state.sidebar_open) {

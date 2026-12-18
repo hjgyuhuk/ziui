@@ -248,6 +248,9 @@ typedef struct {
     float dpi_scale;
     bool configured;
     bool use_fractional_scale;
+    bool use_csd;
+    bool is_maximized;
+    uint32_t csd_hover_edge;
 
     /* EGL */
     EGLDisplay egl_display;
@@ -269,6 +272,7 @@ typedef struct {
     bool pointer_focused;
     uint32_t pointer_enter_serial;
     uint32_t last_input_serial;
+    uint32_t last_pointer_button_serial;
     float mouse_x;
     float mouse_y;
     float pending_scroll_x;
@@ -444,11 +448,41 @@ static void update_surface_geometry(ZiuiWlState *st, bool emit_resize) {
 
 /* ---------- Cursor Shape ---------- */
 
+static uint32_t hit_test_csd_resize_edge(const ZiuiWlState *st, float x, float y) {
+    if (!st->use_csd || st->is_maximized) return XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+    const float border = 6.0f;
+    const float w = (float)st->logical_w;
+    const float h = (float)st->logical_h;
+    if (w < border * 3.0f || h < border * 3.0f) return XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+
+    uint32_t edge = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+    if (y < border) edge |= XDG_TOPLEVEL_RESIZE_EDGE_TOP;
+    else if (y > h - border) edge |= XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM;
+    if (x < border) edge |= XDG_TOPLEVEL_RESIZE_EDGE_LEFT;
+    else if (x > w - border) edge |= XDG_TOPLEVEL_RESIZE_EDGE_RIGHT;
+    return edge;
+}
+
 static void apply_cursor_shape(ZiuiWlState *st) {
     if (!st->cursor_shape_device || !st->pointer_focused || st->pointer_enter_serial == 0) {
         return;
     }
     uint32_t wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    if (st->csd_hover_edge != XDG_TOPLEVEL_RESIZE_EDGE_NONE) {
+        switch (st->csd_hover_edge) {
+            case XDG_TOPLEVEL_RESIZE_EDGE_TOP: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_N_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_S_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_LEFT: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_W_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_RIGHT: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_E_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NW_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_TOP_RIGHT: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NE_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_LEFT: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SW_RESIZE; break;
+            case XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT: wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SE_RESIZE; break;
+            default: break;
+        }
+        wp_cursor_shape_device_v1_set_shape(st->cursor_shape_device, st->pointer_enter_serial, wl_shape);
+        return;
+    }
     switch (st->cursor_shape) {
         case ZIUI_CURSOR_POINTER:
             wl_shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER;
@@ -604,6 +638,7 @@ static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t seria
     st->pointer_enter_serial = serial;
     st->mouse_x = (float)wl_fixed_to_double(sx);
     st->mouse_y = (float)wl_fixed_to_double(sy);
+    st->csd_hover_edge = hit_test_csd_resize_edge(st, st->mouse_x, st->mouse_y);
     apply_cursor_shape(st);
     ZiuiWlEvent ev = make_base_event(st, ZIUI_EV_MOUSE_MOVE);
     emit_event(st, &ev);
@@ -616,6 +651,7 @@ static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t seria
     (void)surface;
     ZiuiWlState *st = (ZiuiWlState *)data;
     st->pointer_focused = false;
+    st->csd_hover_edge = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
 }
 
 static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time,
@@ -625,6 +661,11 @@ static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time
     ZiuiWlState *st = (ZiuiWlState *)data;
     st->mouse_x = (float)wl_fixed_to_double(sx);
     st->mouse_y = (float)wl_fixed_to_double(sy);
+    uint32_t edge = hit_test_csd_resize_edge(st, st->mouse_x, st->mouse_y);
+    if (edge != st->csd_hover_edge) {
+        st->csd_hover_edge = edge;
+        apply_cursor_shape(st);
+    }
     ZiuiWlEvent ev = make_base_event(st, ZIUI_EV_MOUSE_MOVE);
     emit_event(st, &ev);
 }
@@ -635,6 +676,19 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
     (void)time;
     ZiuiWlState *st = (ZiuiWlState *)data;
     st->last_input_serial = serial;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        st->last_pointer_button_serial = serial;
+    }
+
+    if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED &&
+        st->use_csd && !st->is_maximized && st->xdg_toplevel && st->seat) {
+        uint32_t edge = hit_test_csd_resize_edge(st, st->mouse_x, st->mouse_y);
+        if (edge != XDG_TOPLEVEL_RESIZE_EDGE_NONE) {
+            xdg_toplevel_resize(st->xdg_toplevel, st->seat, serial, edge);
+            wl_display_flush(st->display);
+            return;
+        }
+    }
 
     int32_t btn = ZIUI_BTN_INVALID;
     if (button == BTN_LEFT) btn = ZIUI_BTN_LEFT;
@@ -1244,8 +1298,17 @@ static const struct xdg_surface_listener g_xdg_surface_listener = {
 static void xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel,
                                    int32_t width, int32_t height, struct wl_array *states) {
     (void)toplevel;
-    (void)states;
     ZiuiWlState *st = (ZiuiWlState *)data;
+    bool maximized = false;
+    if (states) {
+        uint32_t *s;
+        wl_array_for_each(s, states) {
+            if (*s == XDG_TOPLEVEL_STATE_MAXIMIZED) {
+                maximized = true;
+            }
+        }
+    }
+    st->is_maximized = maximized;
     if (width > 0 && height > 0) {
         st->pending_w = width;
         st->pending_h = height;
@@ -1266,7 +1329,13 @@ static const struct xdg_toplevel_listener g_xdg_toplevel_listener = {
 };
 
 static void decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) {
-    (void)data; (void)deco; (void)mode;
+    (void)deco;
+    ZiuiWlState *st = (ZiuiWlState *)data;
+    bool next_csd = (mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+    if (st->use_csd != next_csd) {
+        st->use_csd = next_csd;
+        st->frame_dirty = true;
+    }
 }
 
 static const struct zxdg_toplevel_decoration_v1_listener g_decoration_listener = {
@@ -1767,6 +1836,7 @@ void ziui_wl_run(const ZiuiWlDesc *desc) {
     xdg_toplevel_set_app_id(st->xdg_toplevel, "ziui");
 
     if (st->decoration_manager) {
+        st->use_csd = false;
         st->toplevel_decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(
             st->decoration_manager, st->xdg_toplevel
         );
@@ -1774,6 +1844,8 @@ void ziui_wl_run(const ZiuiWlDesc *desc) {
         zxdg_toplevel_decoration_v1_set_mode(
             st->toplevel_decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
         );
+    } else {
+        st->use_csd = true;
     }
 
     if (st->desc.high_dpi && st->fractional_scale_manager && st->viewporter) {
@@ -2109,4 +2181,42 @@ void ziui_wl_ime_poll(
         memcpy(out_preedit_utf8, st->ime_ready_preedit, n);
         *out_preedit_len = n;
     }
+}
+
+bool ziui_wl_uses_csd(void) {
+    return g_wl.use_csd;
+}
+
+void ziui_wl_begin_move(void) {
+    ZiuiWlState *st = &g_wl;
+    if (st->xdg_toplevel && st->seat && st->last_pointer_button_serial != 0) {
+        xdg_toplevel_move(st->xdg_toplevel, st->seat, st->last_pointer_button_serial);
+        wl_display_flush(st->display);
+        /* Compositor takes an implicit pointer grab and will not deliver matching button release. */
+        ZiuiWlEvent ev = make_base_event(st, ZIUI_EV_MOUSE_UP);
+        ev.mouse_button = ZIUI_BTN_LEFT;
+        emit_event(st, &ev);
+    }
+}
+
+void ziui_wl_begin_resize(uint32_t edges) {
+    ZiuiWlState *st = &g_wl;
+    if (st->xdg_toplevel && st->seat && st->last_pointer_button_serial != 0 && edges != 0) {
+        xdg_toplevel_resize(st->xdg_toplevel, st->seat, st->last_pointer_button_serial, edges);
+        wl_display_flush(st->display);
+        ZiuiWlEvent ev = make_base_event(st, ZIUI_EV_MOUSE_UP);
+        ev.mouse_button = ZIUI_BTN_LEFT;
+        emit_event(st, &ev);
+    }
+}
+
+void ziui_wl_toggle_maximize(void) {
+    ZiuiWlState *st = &g_wl;
+    if (!st->xdg_toplevel) return;
+    if (st->is_maximized) {
+        xdg_toplevel_unset_maximized(st->xdg_toplevel);
+    } else {
+        xdg_toplevel_set_maximized(st->xdg_toplevel);
+    }
+    wl_display_flush(st->display);
 }

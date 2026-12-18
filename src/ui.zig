@@ -585,6 +585,9 @@ pub const UiContext = struct {
     pub fn separator(self: *UiContext, id: []const u8) void {
         widgets.layout.separator(self, id);
     }
+    pub fn windowTitleBar(self: *UiContext, id: []const u8, title: []const u8) bool {
+        return widgets.layout.windowTitleBar(self, id, title);
+    }
 
     pub fn label(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
         widgets.display.label(self, id_with_salt, text, text_style, muted);

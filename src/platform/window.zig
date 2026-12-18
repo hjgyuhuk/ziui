@@ -35,6 +35,18 @@ pub const CursorShape = enum {
     ns_resize,
 };
 
+pub const ResizeEdge = enum(u32) {
+    none = 0,
+    top = 1,
+    bottom = 2,
+    left = 4,
+    top_left = 5,
+    bottom_left = 6,
+    right = 8,
+    top_right = 9,
+    bottom_right = 10,
+};
+
 pub const Modifiers = packed struct(u8) {
     shift: bool = false,
     ctrl: bool = false,
@@ -251,6 +263,29 @@ pub fn getDroppedFilePath(index: i32) []const u8 {
 pub fn requestRedraw() void {
     if (use_wayland) {
         wayland_backend.requestRedraw();
+    }
+}
+
+/// Returns `true` when the active compositor requires client-side window decorations (e.g. GNOME Wayland).
+pub fn usesClientSideDecoration() bool {
+    return if (use_wayland) wayland_backend.usesClientSideDecoration() else false;
+}
+
+pub fn beginWindowMove() void {
+    if (use_wayland) {
+        wayland_backend.beginWindowMove();
+    }
+}
+
+pub fn beginWindowResize(edge: ResizeEdge) void {
+    if (use_wayland) {
+        wayland_backend.beginWindowResize(@intFromEnum(edge));
+    }
+}
+
+pub fn toggleMaximize() void {
+    if (use_wayland) {
+        wayland_backend.toggleMaximize();
     }
 }
 

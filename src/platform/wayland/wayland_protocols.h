@@ -304,6 +304,26 @@ xdg_toplevel_set_app_id(struct xdg_toplevel *xdg_toplevel, const char *app_id)
 }
 
 static inline void
+xdg_toplevel_move(struct xdg_toplevel *xdg_toplevel,
+                  struct wl_seat *seat, uint32_t serial)
+{
+    wl_proxy_marshal_flags((struct wl_proxy *)xdg_toplevel,
+                           XDG_TOPLEVEL_MOVE, NULL,
+                           wl_proxy_get_version((struct wl_proxy *)xdg_toplevel),
+                           0, seat, serial);
+}
+
+static inline void
+xdg_toplevel_resize(struct xdg_toplevel *xdg_toplevel,
+                    struct wl_seat *seat, uint32_t serial, uint32_t edges)
+{
+    wl_proxy_marshal_flags((struct wl_proxy *)xdg_toplevel,
+                           XDG_TOPLEVEL_RESIZE, NULL,
+                           wl_proxy_get_version((struct wl_proxy *)xdg_toplevel),
+                           0, seat, serial, edges);
+}
+
+static inline void
 xdg_toplevel_set_max_size(struct xdg_toplevel *xdg_toplevel,
                           int32_t width, int32_t height)
 {

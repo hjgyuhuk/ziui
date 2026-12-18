@@ -469,13 +469,14 @@ fn frame() void {
     const logical_w = win.widthf() / dpi;
     const logical_h = win.heightf() / dpi;
 
+    const csd_h: f32 = if (win.usesClientSideDecoration()) ziui.widgets.layout.csd_titlebar_height else 0.0;
     const panel_w = std.math.clamp(state.sidebar_width, 230.0, @max(230.0, logical_w * 0.6));
     const splitter_w: f32 = 6.0;
     const canvas_rect = ziui.Rect{
         .x = panel_w + splitter_w,
-        .y = 0.0,
+        .y = csd_h,
         .w = @max(0.0, logical_w - panel_w - splitter_w),
-        .h = logical_h,
+        .h = @max(0.0, logical_h - csd_h),
     };
 
     if (state.fit_on_next_frame and canvas_rect.w > 64.0 and canvas_rect.h > 64.0) {
@@ -489,9 +490,18 @@ fn frame() void {
     // 1) Draw image viewport in right half
     renderImageCanvas(canvas_rect, dpi, fb_w, fb_h);
 
-    // 2) Build & render ziui sidebar
+    // 2) Build & render ziui sidebar (with optional CSD title bar on GNOME Wayland)
     state.ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
-    buildSidebar(&state.ui_ctx, panel_w, logical_w, canvas_rect);
+    if (csd_h > 0.0) {
+        state.ui_ctx.beginColumn("viewer_shell", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
+        _ = state.ui_ctx.windowTitleBar("viewer_csd_bar", "ziui + zigimg Image Viewer");
+        state.ui_ctx.beginRow("viewer_body", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
+        buildSidebar(&state.ui_ctx, panel_w, logical_w, canvas_rect);
+        state.ui_ctx.endContainer();
+        state.ui_ctx.endContainer();
+    } else {
+        buildSidebar(&state.ui_ctx, panel_w, logical_w, canvas_rect);
+    }
 
     // Pan or crop-select when dragging on canvas (not captured by UI)
     if (state.ui_ctx.input.mouse_pressed and
@@ -555,12 +565,14 @@ fn frame() void {
 
 fn renderImageCanvas(canvas_rect: ziui.Rect, dpi: f32, fb_w: i32, fb_h: i32) void {
     const vp_x: i32 = @intFromFloat(@round(canvas_rect.x * dpi));
+    const vp_y: i32 = @intFromFloat(@round(canvas_rect.y * dpi));
     const vp_w: i32 = @max(0, fb_w - vp_x);
-    if (vp_w <= 0 or fb_h <= 0) return;
+    const vp_h: i32 = @max(0, fb_h - vp_y);
+    if (vp_w <= 0 or vp_h <= 0) return;
 
     sgl.defaults();
-    sgl.viewport(vp_x, 0, vp_w, fb_h, true);
-    sgl.scissorRect(vp_x, 0, vp_w, fb_h, true);
+    sgl.viewport(vp_x, vp_y, vp_w, vp_h, true);
+    sgl.scissorRect(vp_x, vp_y, vp_w, vp_h, true);
     sgl.loadPipeline(state.alpha_pip);
     sgl.matrixModeProjection();
     sgl.ortho(0.0, canvas_rect.w, canvas_rect.h, 0.0, -1.0, 1.0);
@@ -832,7 +844,7 @@ fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {
     if (canvas_rect.w < 180.0 or canvas_rect.h < 80.0) return;
 
     const hint_x = canvas_rect.x + 16.0;
-    const hint_y = canvas_rect.h - 24.0;
+    const hint_y = canvas_rect.y + canvas_rect.h - 24.0;
     const text: []const u8 = if (state.dragging_crop)
         "Selecting crop region..."
     else if (state.crop_mode)

@@ -2,6 +2,7 @@ const std = @import("std");
 const ui = @import("../ui.zig");
 const ui_tree = @import("../ui_tree.zig");
 const style = @import("../style.zig");
+const window = @import("../platform/window.zig");
 
 const UiContext = ui.UiContext;
 const ContainerOpts = style.ContainerOpts;
@@ -347,4 +348,73 @@ pub fn separator(ctx: *UiContext, id: []const u8) void {
         .size_x = .{ .grow = 1.0 },
         .size_y = .{ .pixels = 5.0 },
     });
+}
+
+pub const csd_titlebar_height: f32 = 32.0;
+
+/// Minimal client-side decoration title bar rendered only when the active platform requires CSD
+/// (e.g. GNOME Wayland without `xdg-decoration`). Returns `true` when rendered (height = 32px).
+pub fn windowTitleBar(ctx: *UiContext, id: []const u8, title: []const u8) bool {
+    if (!window.usesClientSideDecoration()) return false;
+
+    beginRow(ctx, id, .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = csd_titlebar_height },
+        .padding = 4.0,
+        .gap = 4.0,
+        .draw_surface_bg = true,
+        .draw_border = true,
+    });
+
+    // Draggable title area (press initiates compositor move; double-click toggles maximize)
+    const drag_idx = ctx.tree.acquireNode("__csd_drag", .{
+        .kind = .label,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 24.0 },
+        .padding = 6.0,
+        .text_style = .body,
+        .ellipsis = true,
+    });
+    ctx.tree.syncTextCache(drag_idx, title, .body, ctx, UiContext.measureStyleText);
+    const drag_sig = ctx.interactWithNode(drag_idx, null);
+    if (drag_sig.pressed and drag_idx != ui_tree.null_node) {
+        const key = ctx.tree.nodes[drag_idx].key;
+        if (ctx.last_click_key == key and (ctx.elapsed_time - ctx.last_click_time) <= 0.35) {
+            ctx.last_click_key = 0;
+            window.toggleMaximize();
+        } else {
+            ctx.last_click_key = key;
+            ctx.last_click_time = ctx.elapsed_time;
+            ctx.active_key = 0;
+            ctx.input.mouse_down = false;
+            window.beginWindowMove();
+        }
+    }
+
+    // Maximize button
+    const max_idx = ctx.tree.acquireNode("__csd_max", .{
+        .kind = .button,
+        .size_x = .{ .pixels = 26.0 },
+        .size_y = .{ .pixels = 24.0 },
+        .text_style = .caption,
+    });
+    ctx.tree.syncTextCache(max_idx, "□", .caption, ctx, UiContext.measureStyleText);
+    if (ctx.interactWithNode(max_idx, null).clicked) {
+        window.toggleMaximize();
+    }
+
+    // Close button
+    const close_idx = ctx.tree.acquireNode("__csd_close", .{
+        .kind = .button,
+        .size_x = .{ .pixels = 26.0 },
+        .size_y = .{ .pixels = 24.0 },
+        .text_style = .body,
+    });
+    ctx.tree.syncTextCache(close_idx, "×", .body, ctx, UiContext.measureStyleText);
+    if (ctx.interactWithNode(close_idx, null).clicked) {
+        window.requestQuit();
+    }
+
+    endContainer(ctx);
+    return true;
 }

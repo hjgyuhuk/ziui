@@ -61,6 +61,10 @@ const linux_ffi = if (builtin.os.tag == .linux) struct {
         out_shift_down: *bool,
         out_ime_active: *bool,
     ) void;
+    extern fn ziui_wl_uses_csd() bool;
+    extern fn ziui_wl_begin_move() void;
+    extern fn ziui_wl_begin_resize(edges: u32) void;
+    extern fn ziui_wl_toggle_maximize() void;
 } else struct {};
 
 var active_desc: ?window.AppDesc = null;
@@ -382,4 +386,29 @@ pub fn pollIme(commit_buf: []u8, preedit_buf: []u8) platform.PollResult {
         );
     }
     return res;
+}
+
+pub fn usesClientSideDecoration() bool {
+    if (builtin.os.tag == .linux) {
+        return linux_ffi.ziui_wl_uses_csd();
+    }
+    return false;
+}
+
+pub fn beginWindowMove() void {
+    if (builtin.os.tag == .linux) {
+        linux_ffi.ziui_wl_begin_move();
+    }
+}
+
+pub fn beginWindowResize(edges: u32) void {
+    if (builtin.os.tag == .linux) {
+        linux_ffi.ziui_wl_begin_resize(edges);
+    }
+}
+
+pub fn toggleMaximize() void {
+    if (builtin.os.tag == .linux) {
+        linux_ffi.ziui_wl_toggle_maximize();
+    }
 }
