@@ -416,6 +416,23 @@ void ziui_macos_set_max_drawables(const void *ns_window_ptr, int32_t count) {
     }
 }
 
+bool ziui_macos_is_dark_mode(void) {
+    @autoreleasepool {
+        if (NSApp) {
+            NSAppearance *app = [NSApp effectiveAppearance];
+            if (app) {
+                NSAppearanceName match = [app bestMatchFromAppearancesWithNames:@[
+                    NSAppearanceNameAqua,
+                    NSAppearanceNameDarkAqua,
+                ]];
+                return [match isEqualToString:NSAppearanceNameDarkAqua];
+            }
+        }
+        NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
+        return style != nil && [style isEqualToString:@"Dark"];
+    }
+}
+
 void ziui_macos_shutdown(void) {
     if (g_ime_view) {
         [g_ime_view unmarkText];

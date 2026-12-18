@@ -8,22 +8,23 @@
 
 - **即时模式 API + 持久保留树**（`src/ui_tree.zig`）
   - 扁平节点池 + `free_list` + 开放寻址哈希表（backward-shift 删除，无 tombstone 退化）
+  - 两遍 $O(N)$ 布局（`Constraints Down, Sizes Up`），支持 `.pixels`、`.grow` 与 `.fit` 自适应尺寸（自动计算卡片/徽章尺寸与折行文本首帧高度）
   - 每帧仅重写 `u32` 父子/兄弟下标，跨帧保留布局矩形、`hover_t` / `active_t` 阻尼动画、输入框光标与滚动状态、文本宽度测量缓存
   - 帧末自动剪枝未触达节点（零手动生命周期管理），同帧重复 key 自动防护
 - **单 Pass 2D 批处理渲染器**（`src/renderer2d.zig`）
   - 基于 `sokol_gfx`（库核心不依赖 `sokol.gl`），内联 Metal MSL / OpenGL GLSL / D3D11 HLSL 着色器
-  - 20 字节紧凑顶点（`pos + uv + UBYTE4N`），利用图集预留 `2×2` 白块实现无分支片元着色器
-  - 支持嵌套 Scissor 裁剪栈与 `(view, sampler, R8/RGBA8)` 按需切批，单 Pass 混合绘制 UI、文字与外部 `RGBA8` 纹理
+  - 20 字节紧凑顶点（`pos + uv + UBYTE4N`）、`16,000` Quad 容量与 `256` 批次上限，利用图集预留 `2×2` 白块实现无分支片元着色器
+  - 内置主题感知的 R8 字形伽马对比度校正（深/浅主题均清晰锐利）、嵌套 Scissor 裁剪栈与 `(view, sampler, R8/RGBA8)` 按需切批
 - **共享 `R8` 多字号字体图集 & 原生 IME**（`src/font_atlas.zig`、`src/font_backend/`、`src/platform/`）
   - Title / Body / Caption 3 档字号共用单张 `1024×1024` `R8` 纹理，通过 `copy_dst` + 脏行带增量上传，支持运行期跨屏 DPI 自动重建与满图集重置
   - macOS 原生 `CoreText`（自动回退中文字体如 PingFang SC）+ `NSTextInputClient` 中文输入法支持（候选框光标定位与 preedit 预编辑串）
   - Linux 原生 `Fontconfig` + `FreeType2`（持久化句柄缓存）
   - Windows 预留 `DirectWrite` 后端接口（可正常交叉编译）
-- **内置组件**（`src/widgets/`）
-  - 容器与布局：`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`、`endContainer`、`verticalSplitter`、`spacer`、`separator`
-  - 展示与浮层：`label`、`section`、`metricRow`、`progressBar`、`badge`、`image`（原生内嵌 `RGBA8` 纹理）、`tooltip`（顶层悬停提示，支持窗口边界钳位与文字裁剪）
-  - 交互：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（顶层下拉弹出菜单）、`textInput`（UTF-8、点击/拖拽与 `Shift`+方向键选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、横向滚动裁剪）
-- **全局深浅主题**：内置 `Theme.dark()` / `Theme.light()`，支持 `ctx.setThemeMode()` / `ctx.toggleThemeMode()`
+- **内置组件与键盘交互**（`src/widgets/`）
+  - 容器与布局：`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
+  - 展示、表格与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`badge`、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
+  - 交互与底座：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（支持 `↑`/`↓` + `Enter`）、`contextMenu`（快捷键、分割线、禁用项）、`textInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
+- **跟随系统深浅主题**：`setupResources()` 启动时自动跟随系统外观（macOS Dark/Light），并支持通过 `ctx.setThemeMode()` / `ctx.toggleThemeMode()` 随时切换
 
 ## 平台支持
 
@@ -50,8 +51,8 @@
 │   ├── font_backend/            # macOS / Linux / Windows 字体后端
 │   └── platform/                # 平台适配（macOS IME 与 CAMetalLayer 控制）
 └── examples/
-    ├── demo.zig                 # 3D 视口 + 全组件展示 Demo
-    ├── canvas.zig               # Demo 3D 渲染画布
+    ├── demo.zig                 # GPU Instancing 3D 压测（最高 50 万实例）+ 全组件展示 Demo
+    ├── canvas.zig               # 原生 sokol_gfx GPU 实例化 3D 渲染画布（Orbit/Wave/Vortex/Torus）
     └── image_viewer.zig         # 基于 zigimg 的图片查看器（裁切 + 导出 PNG）
 ```
 
@@ -101,7 +102,7 @@ const ziui = @import("ziui");
 # 运行单元测试
 zig build test
 
-# 运行 3D + 全组件展示 Demo
+# 运行 GPU Instancing 3D 压测（最高 50 万实例）+ 全组件展示 Demo
 zig build run
 
 # 运行图片查看器 Demo（支持拖放图片、框选裁切、导出 PNG）

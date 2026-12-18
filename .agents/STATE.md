@@ -4,19 +4,19 @@ description: Current work state — focus, verified progress, blockers/unverifie
 ---
 
 # Now
-- Focus: `ziui` core engine, built-in desktop widget set, macOS IME/clipboard support, dual examples (`examples/demo.zig`, `examples/image_viewer.zig`), and bilingual docs (`README.md`, `README_ZH.md`) are complete and clean.
+- Focus: Full desktop widget suite, two-pass `.fit` layout, GPU-instanced 3D stress demo, diagnostics HUD, system theme detection, and updated docs (`README.md`, `README_ZH.md`, `doc/API.md`) are complete.
 
 # Progress
-- [Done] Core retained tree (`src/ui_tree.zig`), single-pass 2D batch renderer (`src/renderer2d.zig`, MSL/GLSL/HLSL, 20B vertices, nested scissor stack, 256-batch `(view, sampler, R8/RGBA8)` switching), and shared `1024×1024` `R8` font atlas (`src/font_atlas.zig`, `src/font_backend/`) — verified by `zig build test && zig build && zig build -Dtarget=x86_64-windows`.
-- [Done] Platform integration (`src/platform/platform.zig`, `src/platform/macos.m`): macOS `NSTextInputClient` CJK IME (UTF-16 `markedRange`, Shift+Arrows/Home/End, `Cmd+A/C/V/X` in `keyDown:`, `out_ime_active` shift sync), `sapp` clipboard, `CAMetalLayer.maximumDrawableCount` control — verified by `zig build test && zig build`.
-- [Done] Built-in widgets (`src/widgets/`): layout (`beginColumn`, `beginRow`, `beginCard`, `beginScrollArea`/`endScrollArea`, `verticalSplitter`, `spacer`, `separator`), display & overlay (`label`, `section`, `metricRow`, `progressBar`, `badge`, `image`, `tooltip` with composite-widget coverage & narrow-window clipping), controls (`button`, `toggle`, `checkbox`, `radio`, `tabs`, `segmented`, `collapsibleHeader`, `stepperInt`, `slider`, `select`, `textInput`), and global Dark/Light theme switching (`src/style.zig`) — verified by `zig build test && zig build && zig build -Dtarget=x86_64-windows`.
-- [Done] Examples (`examples/demo.zig`, `examples/image_viewer.zig` with drag-and-drop, crop + PNG export, live `ctx.image()` thumbnail, `ctx.tooltip()`, idle redraw fast-path) and docs (`README.md`, `README_ZH.md`) — verified by `zig build && zig build -Dtarget=x86_64-windows`.
+- [Done] Core retained tree (`src/ui_tree.zig`): two-pass $O(N)$ layout (`Constraints Down, Sizes Up`) with `.pixels` / `.grow` / `.fit`, horizontal `.grow` width splitting, `modal_root_idx`, `scrollbar_gutter`, and `disabled_depth` — verified by `zig build test`.
+- [Done] 2D renderer & atlas (`src/renderer2d.zig`, `src/font_atlas.zig`): `16,000` quad capacity (with Debug overflow warning), `256` batches, theme-aware R8 glyph gamma (`0.78` Light / `1.08` Dark, branchless `step` guard), glyph count & usage telemetry — verified by `zig build test && zig build && zig build -Dtarget=x86_64-windows`.
+- [Done] Widgets & input (`src/widgets/`, `src/input.zig`, `src/platform/`): `beginVirtualList`, `selectableRow`, `treeNode`, `tableHeader` / `tableRow`, `contextMenu`, `beginModal` / `endModal`, `textWrapped`, `labelEllipsis`, `horizontalSplitter`, `showToast`, `perfPanel`, `perfOverlay`, `beginDisabled` / `endDisabled`, draggable scrollbar thumb, keyboard nav (`Tab`/`Shift+Tab`, `↑`/`↓`/`Enter`, `handleListNav`), `needsRedraw()` animation convergence, and macOS system dark/light detection (`ziui_macos_is_dark_mode` with `@autoreleasepool`) — verified by `zig build test && zig build && zig build -Dtarget=x86_64-windows`.
+- [Done] Examples & docs: `examples/canvas.zig` rewritten as native `sokol_gfx` GPU instancing (`1 .. 500,000` instances across `Orbit`/`Wave`/`Vortex`/`Torus`, backend-aware `mat4Perspective` depth, branchless positive `hsv2rgb`); `README.md`, `README_ZH.md`, and `doc/API.md` synchronized — verified by `zig build test && zig build && zig build -Dtarget=x86_64-windows`.
 
 # Active Guardrails
-- None active; all planned tasks are complete.
+- None active; ready for commit when requested.
 
 # Next
 - Optional future enhancements (unscheduled):
-  - Hover delay timer (~0.4s) for `tooltip` if instant hover feels too sensitive.
+  - Visual polish pass: analytic SDF rounded-rect + anti-aliased stroke + soft shadow pipeline (as an independent pipeline separate from 20B text vertices).
   - Real Windows `DirectWrite` font backend implementation in `src/font_backend/windows.zig`.
   - Linux end-to-end runtime verification with FreeType2/Fontconfig.

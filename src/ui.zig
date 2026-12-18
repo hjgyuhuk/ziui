@@ -57,9 +57,11 @@ pub const UiContext = struct {
     logical_w: f32 = 960.0,
     logical_h: f32 = 600.0,
     dt: f32 = 1.0 / 60.0,
+    frame_ms_avg: f32 = 16.67,
     elapsed_time: f32 = 0.0,
     blink_time: f32 = 0.0,
     has_active_anim: bool = false,
+    perf_overlay_active: bool = false,
 
     active_key: u64 = 0,
     hot_key: u64 = 0,
@@ -112,6 +114,7 @@ pub const UiContext = struct {
     font_atlas: font_atlas.FontAtlas = .{},
 
     pub fn setupResources(self: *UiContext, dpi_scale: f32) void {
+        self.setThemeMode(if (platform.isSystemDarkMode()) .dark else .light);
         _ = self.renderer.setup();
         _ = self.font_atlas.setup(.{ 15.0, 13.0, 11.0 }, dpi_scale);
     }
@@ -163,9 +166,14 @@ pub const UiContext = struct {
             self.tree.invalidateTextCache();
         }
         self.dt = dt;
+        if (dt > 0.0) {
+            const raw_ms = std.math.clamp(dt * 1000.0, 0.1, 250.0);
+            self.frame_ms_avg = lerp(self.frame_ms_avg, raw_ms, 0.12);
+        }
         self.elapsed_time += dt;
         self.blink_time += dt;
         self.has_active_anim = false;
+        self.perf_overlay_active = false;
         self.renderer.text_gamma = if (self.theme_mode == .light) 0.78 else 1.08;
         self.toasts.tick(dt);
         self.hot_key = 0;
@@ -268,6 +276,9 @@ pub const UiContext = struct {
         }
         if (self.toasts.hasActive()) {
             ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
+        }
+        if (self.perf_overlay_active) {
+            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h);
         }
 
         self.renderer.upload(&self.font_atlas);
@@ -411,6 +422,25 @@ pub const UiContext = struct {
 
     pub fn stats(self: *const UiContext) FrameStats {
         return self.tree.prev_stats;
+    }
+
+    pub fn perfStats(self: *const UiContext) widgets.display.PerfStats {
+        const st = self.tree.prev_stats;
+        const ms = @max(0.1, self.frame_ms_avg);
+        return .{
+            .fps = 1000.0 / ms,
+            .frame_ms = ms,
+            .fb_w = self.fb_w,
+            .fb_h = self.fb_h,
+            .dpi_scale = self.dpi_scale,
+            .active_nodes = st.active_nodes,
+            .free_nodes = st.free_list_len,
+            .quads = self.renderer.prev_quad_count,
+            .batches = self.renderer.prev_batch_count,
+            .text_cache_hit_pct = st.textCacheHitRate(),
+            .atlas_glyphs = self.font_atlas.glyphCount(),
+            .atlas_usage_pct = self.font_atlas.atlasUsagePercent(),
+        };
     }
 
     pub fn fontBackendName() []const u8 {
@@ -576,6 +606,12 @@ pub const UiContext = struct {
     }
     pub fn tooltip(self: *UiContext, text: []const u8) void {
         widgets.display.tooltip(self, text);
+    }
+    pub fn perfPanel(self: *UiContext, id: []const u8) void {
+        widgets.display.perfPanel(self, id);
+    }
+    pub fn perfOverlay(self: *UiContext, visible: bool) void {
+        widgets.display.perfOverlay(self, visible);
     }
 
     pub fn button(self: *UiContext, label_with_salt: []const u8, selected: bool) bool {

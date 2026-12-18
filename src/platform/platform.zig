@@ -60,7 +60,15 @@ extern fn ziui_macos_ime_poll(
 
 extern fn ziui_macos_ime_has_pending() bool;
 extern fn ziui_macos_set_max_drawables(ns_window_ptr: ?*const anyopaque, count: i32) void;
+extern fn ziui_macos_is_dark_mode() bool;
 extern fn ziui_macos_shutdown() void;
+
+pub fn isSystemDarkMode() bool {
+    if (builtin.os.tag == .macos) {
+        return ziui_macos_is_dark_mode();
+    }
+    return true;
+}
 
 pub fn setMaxDrawables(count: i32) void {
     if (builtin.os.tag == .macos) {

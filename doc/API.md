@@ -17,8 +17,8 @@ var ui_ctx: ziui.Context = .{};
 
 export fn init() void {
     // After sg.setup(...)
-    ziui.setMaxDrawables(2); // Optional: lower Metal swapchain memory
-    ui_ctx.setupResources(sapp.dpiScale());
+    ziui.setMaxDrawables(2); // Optional: lower Metal swapchain memory on macOS
+    ui_ctx.setupResources(sapp.dpiScale()); // Automatically syncs initial Dark/Light theme to system
 }
 
 export fn event(ev: [*c]const sapp.Event) void {
@@ -68,7 +68,7 @@ Exported directly from `ziui`:
 | `Context` | Alias for `ui.UiContext` | Main UI state, input, theme, tree, renderer, and font atlas |
 | `Rect` | `{ x: f32, y: f32, w: f32, h: f32 }` | Methods: `containsPoint(px, py)`, `inset(pad)`, `intersect(other)`, `isEmpty()` |
 | `Axis` | `enum { vertical, horizontal }` | Layout direction |
-| `SizeSpec` | `union(enum) { pixels: f32, grow: f32 }` | Fixed logical pixels or proportional flex weight |
+| `SizeSpec` | `union(enum) { pixels: f32, grow: f32, fit }` | Fixed logical pixels, proportional flex weight, or intrinsic content-fit size |
 | `TextStyle` | `enum { title, body, caption }` | Maps to shared `15pt / 13pt / 11pt` atlas slots |
 | `Tone` | `enum { neutral, accent, success, warning, danger }` | Semantic status color |
 | `ThemeMode` | `enum { dark, light }` | Global theme preset selector |
@@ -76,6 +76,13 @@ Exported directly from `ziui`:
 | `Theme` | Semantic palette struct | Constructors: `Theme.dark()`, `Theme.light()`, `Theme.forMode(mode)`, `theme.toneColor(tone)` |
 | `Signal` | `{ hovered, pressed, released, clicked, dragging: bool }` | Returned by `interactWithNode` |
 | `FrameStats` | Tree & cache telemetry struct | Returned by `ctx.stats()` |
+| `PerfStats` | `{ fps, frame_ms, fb_w, fb_h, dpi_scale, active_nodes, free_nodes, quads, batches, text_cache_hit_pct, atlas_glyphs, atlas_usage_pct }` | Returned by `ctx.perfStats()` |
+| `VirtualListRange` | `{ first, last: usize, top_pad, bottom_pad, row_h, gap: f32 }` | Returned by `beginVirtualList`; pass back to `endVirtualList` |
+| `RowResult` | `{ clicked, double_clicked, right_clicked: bool }` | Returned by `selectableRow` and `tableRow` |
+| `TreeNodeResult` | `{ clicked, toggled, double_clicked, right_clicked: bool }` | Returned by `treeNode` |
+| `TableColumn` | `{ label: []const u8, width: SizeSpec }` | Column spec for `tableHeader` and `tableRow` |
+| `TableSort` | `{ column: ?usize = null, ascending: bool = true }` | Sort state mutated by `tableHeader` |
+| `MenuItem` | `{ label: []const u8 = "", shortcut: []const u8 = "", enabled: bool = true, separator: bool = false }` | Item spec for `contextMenu` |
 
 ### `ContainerOpts`
 
@@ -100,24 +107,29 @@ pub const ContainerOpts = struct {
 
 | Method | Signature | Description |
 |---|---|---|
-| `setupResources` | `fn (*Context, dpi_scale: f32) void` | Initializes 2D renderer pipeline and shared `R8` font atlas. Call after `sg.setup()`. |
+| `setupResources` | `fn (*Context, dpi_scale: f32) void` | Syncs initial theme to system appearance, initializes 2D renderer pipeline and shared `R8` font atlas. Call after `sg.setup()`. |
 | `shutdownResources` | `fn (*Context) void` | Releases platform IME hooks, font atlas, and GPU resources. Call before `sg.shutdown()`. |
 | `handleSokolEvent` | `fn (*Context, ev: *const sapp.Event, dpi_scale: f32) void` | Feeds `sokol_app` mouse, wheel, keyboard, char, and clipboard events into `ctx.input`. |
-| `beginFrame` | `fn (*Context, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void` | Updates DPI scaling, polls native IME, resets per-frame state, and opens the root node. |
-| `endFrame` | `fn (*Context) void` | Runs 2-pass layout, prunes stale nodes, builds batched 2D vertices, emits overlays/popups/tooltips, and uploads GPU buffers. Call **before** `sg.beginPass()`. |
+| `beginFrame` | `fn (*Context, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void` | Updates DPI scaling & EMA frame timing, ticks toasts, polls native IME, resets per-frame state, and opens the root node. |
+| `endFrame` | `fn (*Context) void` | Cycles `Tab`/`Shift+Tab` focus, runs 2-pass `Constraints Down, Sizes Up` layout, prunes stale nodes, builds batched 2D vertices, emits modal/popup/tooltip/toast/perf HUD layers, and uploads GPU buffers. Call **before** `sg.beginPass()`. |
 | `render` | `fn (*Context) void` | Issues batched `sokol_gfx` draw calls. Call **inside** `sg.beginPass() .. sg.endPass()`. |
 
-### Theme & Queries
+### Theme, State, Navigation & Diagnostics
 
 | Method | Signature | Description |
 |---|---|---|
-| `setThemeMode` | `fn (*Context, mode: ThemeMode) void` | Switches `ctx.theme` and `ctx.theme_mode` to `.dark` or `.light`. |
+| `setThemeMode` | `fn (*Context, mode: ThemeMode) void` | Switches `ctx.theme`, `ctx.theme_mode`, and R8 glyph gamma (`0.78` Light / `1.08` Dark). |
 | `toggleThemeMode` | `fn (*Context) ThemeMode` | Toggles between `.dark` and `.light` and returns the new mode. |
-| `isPointerCaptured` | `fn (*const Context) bool` | `true` when any widget is hovered/active or a popup is open/dismissed this frame. Use to gate host canvas mouse input. |
-| `isKeyboardCaptured` | `fn (*const Context) bool` | `true` when a text input is focused or a popup is open/dismissed this frame. Use to gate host shortcuts (e.g. `Esc`). |
-| `hasPendingImeActivity` | `fn () bool` | Static check for pending native IME commit/preedit/command events (useful for waking demand-driven render loops). |
-| `needsRedraw` | `fn (*const Context) bool` | `true` if the font atlas reset mid-frame and demand-driven hosts should schedule one more frame. |
+| `beginDisabled` | `fn (*Context, disabled: bool) void` | Opens a nested disabled scope (up to depth 16). Disabled widgets render dimmed and ignore interaction. |
+| `endDisabled` | `fn (*Context) void` | Closes the current `beginDisabled()` scope. |
+| `isDisabled` | `fn (*const Context) bool` | Returns `true` if inside an active disabled scope. |
+| `handleListNav` | `fn (*const Context, selected_idx: *usize, total_count: usize) bool` | Handles `↑`/`↓` keyboard navigation when no text input, popup, or blocking modal is active. |
+| `isPointerCaptured` | `fn (*const Context) bool` | `true` when any widget is hovered/active, a popup is open/dismissed, or a modal is active/dismissed this frame. Use to gate host canvas mouse input. |
+| `isKeyboardCaptured` | `fn (*const Context) bool` | `true` when a text input is focused, a popup is open/dismissed, or a modal is active/dismissed this frame. Use to gate host shortcuts (e.g. `Esc`). |
+| `hasPendingImeActivity` | `fn () bool` | Static check for pending native IME commit/preedit/command events (wakes demand-driven render loops). |
+| `needsRedraw` | `fn (*const Context) bool` | `true` if the font atlas reset mid-frame, hover/active/toast animations are active, or `Tab` focus needs next-frame paint. |
 | `stats` | `fn (*const Context) FrameStats` | Returns previous frame's node/cache statistics. |
+| `perfStats` | `fn (*const Context) PerfStats` | Returns smoothed FPS, frame ms, resolution/DPI, node pool, draw batches, text cache, and font atlas telemetry. |
 | `fontBackendName` | `fn () []const u8` | Returns active font backend name (e.g. `"CoreText"`, `"FreeType2"`, `"DirectWrite (stub)"`). |
 | `measureStyleText` | `fn (*Context, text_style: TextStyle, text: []const u8) f32` | Measures logical pixel width of UTF-8 text in the given style. |
 | `drawOverlayText` | `fn (*Context, text_style: TextStyle, px: f32, py: f32, text: []const u8, color: Color) void` | Queues top-level text drawn after the UI tree (up to 8 per frame, UTF-8 safe). |
@@ -126,35 +138,49 @@ pub const ContainerOpts = struct {
 
 ## 5. Built-in Widgets
 
-### Layout & Containers
+### Layout, Virtualization, Splitters & Modals
 
 | Method | Signature | Description |
 |---|---|---|
 | `beginColumn` | `fn (*Context, id: []const u8, opts: ContainerOpts) void` | Opens a vertical flex container. Pair with `endContainer()`. |
 | `beginRow` | `fn (*Context, id: []const u8, opts: ContainerOpts) void` | Opens a horizontal flex container. Pair with `endContainer()`. |
-| `beginCard` | `fn (*Context, id: []const u8, size_y: SizeSpec) void` | Opens a padded, bordered surface card column. Pair with `endContainer()`. |
-| `beginScrollArea` | `fn (*Context, id: []const u8, opts: ContainerOpts) void` | Opens a vertically scrollable, scissor-clipped column with scrollbar and wheel capture. Pair with `endScrollArea()`. |
+| `beginCard` | `fn (*Context, id: []const u8, size_y: SizeSpec) void` | Opens a padded, bordered surface card column (pass `.fit` for auto-height). Pair with `endContainer()`. |
+| `beginScrollArea` | `fn (*Context, id: []const u8, opts: ContainerOpts) void` | Opens a vertically scrollable, scissor-clipped column with a dedicated right scrollbar gutter (wheel + thumb drag + track jump). Pair with `endScrollArea()`. |
 | `endScrollArea` | `fn (*Context) void` | Closes the current scroll area and pops its hit-test clip rect. |
-| `endContainer` | `fn (*Context) void` | Closes the current `beginColumn` / `beginRow` / `beginCard` container. Restores `last_acquired` to the closed container so `tooltip()` covers it. |
-| `verticalSplitter` | `fn (*Context, id: []const u8, left_width: *f32, min_w: f32, max_w: f32) bool` | Draggable vertical divider that updates `left_width.*` within `[min_w, max_w]`. Returns `true` while dragged. |
+| `beginVirtualList` | `fn (*Context, id: []const u8, total_count: usize, row_h: f32, opts: ContainerOpts) VirtualListRange` | Opens a virtualized scroll list that only instantiates visible rows `[range.first, range.last)` with spacer padding. Pair with `endVirtualList(range)`. |
+| `endVirtualList` | `fn (*Context, range: VirtualListRange) void` | Closes the virtual list, inserts bottom spacer, and closes the scroll area. |
+| `beginModal` | `fn (*Context, id: []const u8, title: []const u8, open: *bool, width: f32, height: f32) bool` | Centered modal dialog over a dimmed backdrop that clears/locks background interaction and closes on `Esc`. If it returns `true`, render contents and pair with `endModal()`. |
+| `endModal` | `fn (*Context) void` | Closes the active modal dialog container. |
+| `endContainer` | `fn (*Context) void` | Closes `beginColumn` / `beginRow` / `beginCard`. Restores `last_acquired` so `tooltip()` / `contextMenu()` cover it. |
+| `verticalSplitter` | `fn (*Context, id: []const u8, left_width: *f32, min_w: f32, max_w: f32) bool` | Draggable 6px vertical divider updating `left_width.*` within `[min_w, max_w]`. |
+| `horizontalSplitter` | `fn (*Context, id: []const u8, top_height: *f32, min_h: f32, max_h: f32) bool` | Draggable 6px horizontal divider updating `top_height.*` within `[min_h, max_h]`. |
 | `spacer` | `fn (*Context, id: []const u8, size_y: SizeSpec) void` | Invisible vertical spacing block. |
 | `separator` | `fn (*Context, id: []const u8) void` | 1px horizontal divider line. |
 
-### Display & Overlay
+### Display, Tables, Overlays & Diagnostics
 
 | Method | Signature | Description |
 |---|---|---|
 | `label` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void` | Single-line text label. |
-| `section` | `fn (*Context, title: []const u8) void` | Muted uppercase-style section heading. |
+| `labelEllipsis` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void` | Single-line label that truncates at a UTF-8 codepoint boundary with `...` when overflowing width. |
+| `textWrapped` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void` | Multi-line read-only wrapped text (up to 256 UTF-8 bytes) auto-sized on frame 1 during Pass 1 layout. |
+| `selectableRow` | `fn (*Context, id_with_salt: []const u8, text: []const u8, selected: bool) RowResult` | Selectable list row with hover/selected highlight, ellipsis truncation, double-click (`0.35s`), and right-click detection. |
+| `treeNode` | `fn (*Context, label_with_salt: []const u8, depth: u16, expanded: ?*bool, selected: bool) TreeNodeResult` | Indented hierarchy row (`14px * depth`); pass `?*bool` for parent nodes (renders disclosure arrow) or `null` for leaves. |
+| `tableHeader` | `fn (*Context, id: []const u8, cols: []const TableColumn, sort: ?*TableSort, right_gutter: f32) bool` | Clickable sortable column header aligned by `cols`. Pass `ui_tree.scrollbar_gutter + padding` as `right_gutter` when paired with a scrollable body. |
+| `tableRow` | `fn (*Context, id: []const u8, cols: []const TableColumn, cells: []const []const u8, selected: bool) RowResult` | Multi-column table row aligned to `cols` with per-cell ellipsis truncation; works inside `beginVirtualList`. |
+| `section` | `fn (*Context, title: []const u8) void` | Muted section heading. |
 | `metricRow` | `fn (*Context, label_text: []const u8, value_text: []const u8) void` | Key/value row (left label, right-aligned value). |
 | `progressBar` | `fn (*Context, id: []const u8, fraction: f32) void` | Horizontal progress bar (`fraction` clamped to `[0.0, 1.0]`). |
-| `badge` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Compact status pill colored by `tone`. |
+| `badge` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Compact content-fit status pill colored by `tone`. |
 | `image` | `fn (*Context, id: []const u8, view: sg.View, sampler: sg.Sampler, size_x: SizeSpec, size_y: SizeSpec, bordered: bool) void` | Embeds an external `RGBA8` `sokol_gfx` texture view natively inside any layout or scroll container. |
-| `tooltip` | `fn (*Context, text: []const u8) void` | Attaches a floating tooltip to the immediately preceding widget (or closed container/composite widget). Automatically suppresses while dragging/pressing or when a popup is open, and clamps/clips to window bounds. |
+| `tooltip` | `fn (*Context, text: []const u8) void` | Attaches a floating tooltip to the immediately preceding widget (or closed container/composite widget). Suppressed while dragging or when blocked by popups/modals. |
+| `showToast` | `fn (*Context, text: []const u8, tone: Tone, duration_sec: f32) void` | Pushes a bottom-right auto-dismissing toast notification (up to 3 stacked chronologically, `0.3s` fade-out). |
+| `perfPanel` | `fn (*Context, id: []const u8) void` | Embedded `.fit` diagnostics card showing FPS, frame ms, framebuffer/DPI, node pool, draw batches, text cache, and atlas usage. |
+| `perfOverlay` | `fn (*Context, visible: bool) void` | Non-blocking top-right floating FPS & performance HUD (auto-hides on narrow windows `< 244px`). |
 
 ### Interactive Controls
 
-All interactive controls return `true` on the frame their state changes or they are activated.
+All interactive controls (except `contextMenu` which returns `?usize`) return `true` on the frame their state changes or they are activated.
 
 | Method | Signature | Description |
 |---|---|---|
@@ -167,8 +193,9 @@ All interactive controls return `true` on the frame their state changes or they 
 | `collapsibleHeader` | `fn (*Context, label_with_salt: []const u8, expanded: *bool) bool` | Clickable fold header toggling `expanded.*`. |
 | `stepperInt` | `fn (*Context, label_with_salt: []const u8, value: *i32, min_val: i32, max_val: i32, step: i32) bool` | `-` / value / `+` integer stepper clamped to `[min_val, max_val]`. |
 | `slider` | `fn (*Context, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool` | Draggable float slider over `[min_val, max_val]`. |
-| `select` | `fn (*Context, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool` | Dropdown selector with a top-level popup menu that blocks click/keyboard fall-through. |
-| `textInput` | `fn (*Context, label_with_salt: []const u8, buf: []u8, len: *usize) bool` | Single-line UTF-8 text input with click/drag selection, `Shift` + Arrow/Home/End selection, `Cmd/Ctrl + A/C/V/X` clipboard, scissor-clipped horizontal scrolling, and native macOS CJK IME support. |
+| `select` | `fn (*Context, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool` | Dropdown selector with a top-level popup menu (`↑`/`↓` + `Enter` + click outside to cancel). |
+| `contextMenu` | `fn (*Context, id: []const u8, items: []const MenuItem) ?usize` | Right-click context menu bound to the preceding widget/container; supports shortcuts, separators, and disabled items. Returns clicked item index or `null`. |
+| `textInput` | `fn (*Context, label_with_salt: []const u8, buf: []u8, len: *usize) bool` | Single-line UTF-8 text input with click/drag selection, `Shift` + Arrow/Home/End selection, `Cmd/Ctrl + A/C/V/X` clipboard, `Tab`/`Shift+Tab` focus cycling, horizontal scrolling, and native macOS CJK IME. |
 
 ---
 
@@ -179,14 +206,15 @@ All interactive controls return `true` on the frame their state changes or they 
 | `ziui.formatLabel` | `fn (buf: []u8, comptime fmt: []const u8, args: anytype, fallback: []const u8) []const u8` | Stack-buffer `std.fmt.bufPrint` wrapper returning `fallback` on overflow. |
 | `ziui.normalizeRange` | `fn (v: f32, min_val: f32, max_val: f32) f32` | Maps `v` in `[min_val, max_val]` to `[0.0, 1.0]`. |
 | `ziui.lerp` | `fn (a: f32, b: f32, t: f32) f32` | Linear interpolation `a + (b - a) * t`. |
-| `ziui.setMaxDrawables` | `fn (count: u32) void` | On macOS, sets `CAMetalLayer.maximumDrawableCount` (e.g. `2`) to reduce swapchain memory. No-op on other platforms. |
+| `ziui.setMaxDrawables` | `fn (count: i32) void` | On macOS, sets `CAMetalLayer.maximumDrawableCount` (valid `2..3`) to reduce swapchain memory. No-op on other platforms. |
+| `ziui.platform.isSystemDarkMode` | `fn () bool` | Returns `true` when OS dark mode is active on macOS (`true` fallback elsewhere). |
 
 ---
 
 ## 7. Demand-Driven Idle Rendering
 
-For utility apps (see `examples/image_viewer.zig`) that do not need 60/120 FPS continuous redraws:
+For utility apps (see `examples/image_viewer.zig`) that do not need continuous 60/120 FPS redraws:
 
 1. Reset a short `redraw_cooldown` (e.g. `0.45s`) on every `sapp.Event`, active drag, or when `ziui.Context.hasPendingImeActivity()` is `true`.
 2. When `redraw_cooldown <= 0`, return early from `frame()` without rebuilding UI or submitting a GPU pass.
-3. After `ui_ctx.endFrame()`, if `ui_ctx.needsRedraw()` is `true` (e.g. font atlas reset mid-frame), extend `redraw_cooldown` so one clean redraw follows immediately.
+3. After `ui_ctx.endFrame()`, if `ui_ctx.needsRedraw()` is `true` (atlas reset mid-frame, active hover/active/toast animation, or `Tab` focus transition), extend `redraw_cooldown` so animations finish smoothly before idling at ~0% CPU.

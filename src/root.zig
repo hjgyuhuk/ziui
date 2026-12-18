@@ -21,6 +21,7 @@ pub const RowResult = widgets.display.RowResult;
 pub const TreeNodeResult = widgets.display.TreeNodeResult;
 pub const TableColumn = widgets.display.TableColumn;
 pub const TableSort = widgets.display.TableSort;
+pub const PerfStats = widgets.display.PerfStats;
 pub const MenuItem = widgets.select.MenuItem;
 
 pub const Rect = ui_tree.Rect;

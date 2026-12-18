@@ -33,6 +33,21 @@ pub const TableSort = struct {
     ascending: bool = true,
 };
 
+pub const PerfStats = struct {
+    fps: f32 = 0.0,
+    frame_ms: f32 = 0.0,
+    fb_w: i32 = 0,
+    fb_h: i32 = 0,
+    dpi_scale: f32 = 1.0,
+    active_nodes: u32 = 0,
+    free_nodes: u32 = 0,
+    quads: u32 = 0,
+    batches: usize = 0,
+    text_cache_hit_pct: f32 = 100.0,
+    atlas_glyphs: u32 = 0,
+    atlas_usage_pct: f32 = 0.0,
+};
+
 pub const max_toasts: usize = 3;
 
 pub const ToastItem = struct {
@@ -465,4 +480,37 @@ pub fn tooltip(ctx: *UiContext, text: []const u8) void {
     ctx.tooltip_cmd.anchor_x = ctx.input.mouse_x;
     ctx.tooltip_cmd.anchor_y = ctx.input.mouse_y;
     ctx.tooltip_cmd.active = true;
+}
+
+/// Built-in embedded diagnostics card showing FPS, frame time, framebuffer, node pool, draw batches, and font atlas telemetry.
+pub fn perfPanel(ctx: *UiContext, id: []const u8) void {
+    const p = ctx.perfStats();
+    ctx.beginCard(id, .fit);
+
+    var buf_fps: [32]u8 = undefined;
+    metricRow(ctx, "FPS / Frame", std.fmt.bufPrint(&buf_fps, "{d:.0} fps ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--");
+
+    var buf_res: [32]u8 = undefined;
+    metricRow(ctx, "Framebuffer", std.fmt.bufPrint(&buf_res, "{d}x{d} @{d:.1}x", .{ p.fb_w, p.fb_h, p.dpi_scale }) catch "--");
+
+    var buf_nodes: [32]u8 = undefined;
+    metricRow(ctx, "Nodes (Act/Free)", std.fmt.bufPrint(&buf_nodes, "{d} / {d}", .{ p.active_nodes, p.free_nodes }) catch "--");
+
+    var buf_draw: [32]u8 = undefined;
+    metricRow(ctx, "Quads / Batches", std.fmt.bufPrint(&buf_draw, "{d} / {d}", .{ p.quads, p.batches }) catch "--");
+
+    var buf_cache: [24]u8 = undefined;
+    metricRow(ctx, "Text Cache Hit", std.fmt.bufPrint(&buf_cache, "{d:.0}%", .{p.text_cache_hit_pct}) catch "--");
+
+    var buf_atlas: [32]u8 = undefined;
+    metricRow(ctx, "Atlas Glyphs", std.fmt.bufPrint(&buf_atlas, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--");
+
+    ctx.endContainer();
+}
+
+/// Enables a non-blocking top-right floating FPS & performance HUD for the current frame.
+pub fn perfOverlay(ctx: *UiContext, visible: bool) void {
+    if (visible) {
+        ctx.perf_overlay_active = true;
+    }
 }

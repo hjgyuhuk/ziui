@@ -736,3 +736,58 @@ pub fn renderToasts(
         cur_bottom = rect.y - gap;
     }
 }
+
+pub fn renderPerfOverlay(
+    p: display_widget.PerfStats,
+    theme: *const style.Theme,
+    atlas: *font_atlas.FontAtlas,
+    renderer: *renderer2d.Renderer2D,
+    logical_w: f32,
+    logical_h: f32,
+) void {
+    const margin: f32 = 12.0;
+    const pad: f32 = 10.0;
+    const line_h: f32 = 16.0;
+    const box_w: f32 = 220.0;
+    const box_h: f32 = pad * 2.0 + line_h * 5.0;
+    if (logical_w < box_w + margin * 2.0 or logical_h < box_h + margin * 2.0) return;
+
+    renderer.resetScissor();
+    const rect = Rect{
+        .x = logical_w - margin - box_w,
+        .y = margin,
+        .w = box_w,
+        .h = box_h,
+    };
+
+    const bg = Color{ .r = theme.panel_bg.r, .g = theme.panel_bg.g, .b = theme.panel_bg.b, .a = 0.90 };
+    drawFilledRect(renderer, rect, bg);
+    drawRectOutline(renderer, rect, theme.border);
+    drawFilledRect(renderer, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = 2.0 }, theme.accent);
+
+    var b0: [32]u8 = undefined;
+    var b1: [32]u8 = undefined;
+    var b2: [32]u8 = undefined;
+    var b3: [32]u8 = undefined;
+    var b4: [32]u8 = undefined;
+
+    const labels = [5][]const u8{ "FPS", "Nodes", "Draw", "Cache", "Atlas" };
+    const values = [5][]const u8{
+        std.fmt.bufPrint(&b0, "{d:.0} ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--",
+        std.fmt.bufPrint(&b1, "{d} act / {d} free", .{ p.active_nodes, p.free_nodes }) catch "--",
+        std.fmt.bufPrint(&b2, "{d} q / {d} b", .{ p.quads, p.batches }) catch "--",
+        std.fmt.bufPrint(&b3, "{d:.0}% hit", .{p.text_cache_hit_pct}) catch "--",
+        std.fmt.bufPrint(&b4, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--",
+    };
+
+    const cap_h = atlas.capHeightLogical(.caption);
+    const asc = atlas.ascentLogical(.caption);
+    for (0..5) |i| {
+        const row_y = rect.y + pad + @as(f32, @floatFromInt(i)) * line_h;
+        const py = row_y + (line_h + cap_h) * 0.5 - asc;
+        renderer.pushText(atlas, .caption, rect.x + pad, py, labels[i], theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, 0.95);
+        const val_w = atlas.measureWidth(.caption, values[i]);
+        const val_c = if (i == 0) theme.accent else theme.text_primary;
+        renderer.pushText(atlas, .caption, rect.x + rect.w - pad - val_w, py, values[i], val_c.r, val_c.g, val_c.b, 1.0);
+    }
+}

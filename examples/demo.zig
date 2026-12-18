@@ -2,7 +2,6 @@ const std = @import("std");
 const ziui = @import("ziui");
 const sapp = ziui.sokol.app;
 const sg = ziui.sokol.gfx;
-const sgl = ziui.sokol.gl;
 const sglue = ziui.sokol.glue;
 const slog = ziui.sokol.log;
 
@@ -16,7 +15,9 @@ const AppState = struct {
 
     sidebar_width: f32 = 300.0,
     active_tab: usize = 0,
-    shape_idx: usize = 0,
+    shape_idx: usize = 3,
+    effect_idx: usize = 0,
+    scene_stats: canvas.SceneStats = .{},
     show_tree_stats: bool = true,
     dragging_orbit: bool = false,
     rng_state: u64 = 0x5EED_CAFE_1234_5678,
@@ -29,7 +30,7 @@ const AppState = struct {
     lock_form: bool = false,
     check_vsync: bool = true,
     check_aa: bool = true,
-    check_debug: bool = false,
+    check_debug: bool = true,
     radio_quality: usize = 1,
     step_subdiv: i32 = 4,
     seg_mode: usize = 0,
@@ -75,28 +76,9 @@ fn nextRandomFloat(state: *u64) f32 {
     return @as(f32, @floatFromInt(val)) / @as(f32, @floatFromInt(@as(u64, 1) << 24));
 }
 
-fn backendLabel() []const u8 {
-    return switch (sg.queryBackend()) {
-        .METAL_MACOS => "Metal",
-        .METAL_IOS => "Metal iOS",
-        .GLCORE => "OpenGL",
-        .GLES3 => "GLES3",
-        .D3D11 => "D3D11",
-        .WGPU => "WebGPU",
-        .VULKAN => "Vulkan",
-        else => "Other",
-    };
-}
-
 export fn init() void {
     sg.setup(.{
         .environment = sglue.environment(),
-        .logger = .{ .func = slog.func },
-    });
-
-    sgl.setup(.{
-        .max_vertices = 65536,
-        .max_commands = 4096,
         .logger = .{ .func = slog.func },
     });
 
@@ -137,14 +119,9 @@ export fn frame() void {
     app_state.ui_ctx.theme.accent = ziui.Color.fromHsv(app_state.params.accent_hue, 0.72, 0.90);
     app_state.ui_ctx.theme.accent_hover = ziui.Color.fromHsv(app_state.params.accent_hue, 0.62, 0.98);
 
-    // 1) Record 3D scene pass in right viewport first
-    const vp_x: i32 = @intFromFloat(@round(canvas_rect.x * dpi));
-    const vp_w: i32 = @max(0, fb_w - vp_x);
-    app_state.scene.render(vp_x, 0, vp_w, fb_h, app_state.params);
-
-    // 2) Build & render ziui retained-cache tree across full window
+    // 1) Build & upload ziui retained-cache tree across full window
     app_state.ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
-    buildSidebar(&app_state.ui_ctx, panel_w, logical_w, dt, fb_w, fb_h);
+    buildSidebar(&app_state.ui_ctx, panel_w, logical_w);
 
     if (app_state.ui_ctx.input.mouse_pressed and
         !app_state.ui_ctx.isPointerCaptured() and
@@ -165,20 +142,23 @@ export fn frame() void {
     }
 
     renderCanvasOverlay(&app_state.ui_ctx, canvas_rect);
+    app_state.ui_ctx.perfOverlay(app_state.check_debug);
     app_state.ui_ctx.endFrame();
 
-    // 3) Submit sokol-gfx pass
+    // 2) Submit sokol-gfx pass (GPU-instanced 3D scene + batched 2D UI)
+    const vp_x: i32 = @intFromFloat(@round(canvas_rect.x * dpi));
+    const vp_w: i32 = @max(0, fb_w - vp_x);
     sg.beginPass(.{
         .action = app_state.pass_action,
         .swapchain = sglue.swapchain(),
     });
-    sgl.draw();
+    app_state.scene_stats = app_state.scene.render(vp_x, 0, vp_w, fb_h, app_state.params);
     app_state.ui_ctx.render();
     sg.endPass();
     sg.commit();
 }
 
-fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, dt: f32, fb_w: i32, fb_h: i32) void {
+fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
     ctx.beginColumn("sidebar", .{
         .size_x = .{ .pixels = panel_w },
         .size_y = .{ .grow = 1.0 },
@@ -208,7 +188,7 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, dt: f32, fb_w:
             .gap = 8.0,
         });
         if (app_state.active_tab == 0) {
-            buildSceneTab(ctx, dt, fb_w, fb_h);
+            buildSceneTab(ctx);
         } else {
             buildWidgetsTab(ctx);
         }
@@ -248,45 +228,55 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, dt: f32, fb_w:
     }
 }
 
-fn buildSceneTab(ctx: *ziui.Context, dt: f32, fb_w: i32, fb_h: i32) void {
-    // Collapsible runtime & retained-tree telemetry
+fn buildSceneTab(ctx: *ziui.Context) void {
+    // Collapsible runtime & retained-tree telemetry (built-in perfPanel widget)
     _ = ctx.collapsibleHeader("Runtime & Cache", &app_state.show_tree_stats);
     if (app_state.show_tree_stats) {
-        ctx.beginCard("runtime_card", .fit);
-        var buf_fps: [24]u8 = undefined;
-        const fps = if (dt > 0.0001) 1.0 / dt else 0.0;
-        ctx.metricRow("Frame Rate", ziui.formatLabel(&buf_fps, "{d:.0} fps", .{fps}, "--"));
-
-        var buf_res: [32]u8 = undefined;
-        ctx.metricRow("Framebuffer", ziui.formatLabel(&buf_res, "{d}x{d}", .{ fb_w, fb_h }, "--"));
-
-        var buf_backend: [40]u8 = undefined;
-        ctx.metricRow("Gfx / Font", ziui.formatLabel(&buf_backend, "{s} / {s}", .{ backendLabel(), ziui.Context.fontBackendName() }, "--"));
-
-        const st = ctx.stats();
-        var buf_nodes: [32]u8 = undefined;
-        ctx.metricRow("Active / Free", ziui.formatLabel(&buf_nodes, "{d} / {d}", .{ st.active_nodes, st.free_list_len }, "--"));
-
-        var buf_hit: [24]u8 = undefined;
-        ctx.metricRow("Text Cache Hit", ziui.formatLabel(&buf_hit, "{d:.0}%", .{st.textCacheHitRate()}, "--"));
-        ctx.endContainer();
+        ctx.perfPanel("runtime_card");
     }
 
-    ctx.section("GEOMETRY");
-    const shapes_labels = [_][]const u8{ "Cube", "Octa", "Pyra" };
+    ctx.section("3D EFFECT & STRESS TEST");
+    const effect_labels = [_][]const u8{ "Orbit", "Wave", "Vortex", "Torus" };
+    if (ctx.segmented("effect_seg", &effect_labels, &app_state.effect_idx)) {
+        const effects = [_]canvas.EffectMode{ .orbit, .wave, .vortex, .torus };
+        app_state.params.effect = effects[app_state.effect_idx];
+    }
+
+    const shapes_labels = [_][]const u8{ "Cube", "Octa", "Pyra", "Mix" };
     if (ctx.segmented("shape_seg", &shapes_labels, &app_state.shape_idx)) {
-        const shapes = [_]canvas.ShapeKind{ .cube, .octahedron, .pyramid };
+        const shapes = [_]canvas.ShapeKind{ .cube, .octahedron, .pyramid, .mixed };
         app_state.params.shape = shapes[app_state.shape_idx];
     }
 
+    _ = ctx.slider("Object Count", &app_state.params.object_count, 1.0, 500_000.0);
+
+    ctx.beginRow("count_presets", .{ .size_y = .{ .pixels = 24.0 }, .gap = 6.0 });
+    if (ctx.button("1K##c1k", app_state.params.object_count == 1000.0)) app_state.params.object_count = 1000.0;
+    if (ctx.button("20K##c20k", app_state.params.object_count == 20_000.0)) app_state.params.object_count = 20_000.0;
+    if (ctx.button("100K##c100k", app_state.params.object_count == 100_000.0)) app_state.params.object_count = 100_000.0;
+    if (ctx.button("500K##c500k", app_state.params.object_count == 500_000.0)) app_state.params.object_count = 500_000.0;
+    ctx.endContainer();
+
+    var buf_3d: [48]u8 = undefined;
+    const tris_f: f64 = @floatFromInt(app_state.scene_stats.triangles);
+    const mesh_str = if (app_state.scene_stats.triangles >= 1_000_000)
+        ziui.formatLabel(&buf_3d, "{d:.2}M tris / {d} dc", .{ tris_f / 1_000_000.0, app_state.scene_stats.draw_calls }, "--")
+    else if (app_state.scene_stats.triangles >= 1_000)
+        ziui.formatLabel(&buf_3d, "{d:.1}K tris / {d} dc", .{ tris_f / 1_000.0, app_state.scene_stats.draw_calls }, "--")
+    else
+        ziui.formatLabel(&buf_3d, "{d} tris / {d} dc", .{ app_state.scene_stats.triangles, app_state.scene_stats.draw_calls }, "--");
+    ctx.metricRow("GPU Instanced", mesh_str);
+
     ctx.section("OPTIONS");
     _ = ctx.toggle("Animate", &app_state.params.animate);
+    _ = ctx.toggle("Orbit Rings", &app_state.params.show_rings);
     _ = ctx.toggle("Wireframe", &app_state.params.wireframe);
     _ = ctx.toggle("Floor Grid", &app_state.params.show_grid);
+    _ = ctx.toggle("Perf HUD Overlay", &app_state.check_debug);
 
     ctx.section("PARAMETERS");
     _ = ctx.slider("Spin Speed", &app_state.params.spin_speed, 0.0, 3.0);
-    _ = ctx.slider("Scale", &app_state.params.scale, 0.4, 1.8);
+    _ = ctx.slider("Scale", &app_state.params.scale, 0.4, 2.0);
     _ = ctx.slider("Accent Hue", &app_state.params.accent_hue, 0.0, 360.0);
 
     ctx.section("CYCLE PHASE");
@@ -296,15 +286,21 @@ fn buildSceneTab(ctx: *ziui.Context, dt: f32, fb_w: i32, fb_h: i32) void {
     ctx.beginRow("action_row", .{ .size_y = .{ .pixels = 30.0 }, .gap = 8.0 });
     if (ctx.button("Reset", false)) {
         app_state.params = .{};
-        app_state.shape_idx = 0;
+        app_state.shape_idx = 3;
+        app_state.effect_idx = 0;
     }
     if (ctx.button("Random", false)) {
-        const shapes = [_]canvas.ShapeKind{ .cube, .octahedron, .pyramid };
-        const idx: usize = @intFromFloat(nextRandomFloat(&app_state.rng_state) * 3.0);
-        app_state.shape_idx = @min(idx, 2);
+        const shapes = [_]canvas.ShapeKind{ .cube, .octahedron, .pyramid, .mixed };
+        const effects = [_]canvas.EffectMode{ .orbit, .wave, .vortex, .torus };
+        const s_idx: usize = @intFromFloat(nextRandomFloat(&app_state.rng_state) * 4.0);
+        const e_idx: usize = @intFromFloat(nextRandomFloat(&app_state.rng_state) * 4.0);
+        app_state.shape_idx = @min(s_idx, 3);
+        app_state.effect_idx = @min(e_idx, 3);
         app_state.params.shape = shapes[app_state.shape_idx];
+        app_state.params.effect = effects[app_state.effect_idx];
+        app_state.params.object_count = 500.0 + nextRandomFloat(&app_state.rng_state) * 199_500.0;
         app_state.params.spin_speed = 0.2 + nextRandomFloat(&app_state.rng_state) * 2.4;
-        app_state.params.scale = 0.6 + nextRandomFloat(&app_state.rng_state) * 0.9;
+        app_state.params.scale = 0.6 + nextRandomFloat(&app_state.rng_state) * 1.0;
         app_state.params.accent_hue = nextRandomFloat(&app_state.rng_state) * 360.0;
     }
     ctx.endContainer();
@@ -477,7 +473,8 @@ export fn event(ev_ptr: [*c]const sapp.Event) void {
             .SPACE => app_state.params.animate = !app_state.params.animate,
             .R => {
                 app_state.params = .{};
-                app_state.shape_idx = 0;
+                app_state.shape_idx = 3;
+                app_state.effect_idx = 0;
             },
             .ESCAPE => sapp.requestQuit(),
             else => {},
@@ -486,8 +483,8 @@ export fn event(ev_ptr: [*c]const sapp.Event) void {
 }
 
 export fn cleanup() void {
+    app_state.scene.shutdown();
     app_state.ui_ctx.shutdownResources();
-    sgl.shutdown();
     sg.shutdown();
 }
 

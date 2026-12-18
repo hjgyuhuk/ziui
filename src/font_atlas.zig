@@ -32,6 +32,7 @@ const GlyphCache = struct {
     keys: [cap]u32 = @splat(0),
     vals: [cap]Glyph = @splat(.{}),
     occupied: [cap]bool = @splat(false),
+    count: u32 = 0,
 
     fn packKey(slot: FontSlot, cp: u21) u32 {
         return (@as(u32, @intFromEnum(slot)) << 21) | @as(u32, @intCast(cp));
@@ -55,6 +56,7 @@ const GlyphCache = struct {
         var probes: usize = 0;
         while (probes < cap) : (probes += 1) {
             if (!self.occupied[idx] or self.keys[idx] == key) {
+                if (!self.occupied[idx]) self.count += 1;
                 self.keys[idx] = key;
                 self.vals[idx] = glyph;
                 self.occupied[idx] = true;
@@ -89,6 +91,15 @@ pub const FontAtlas = struct {
     dirty_y1: i32 = 0,
     was_reset_this_frame: bool = false,
     ready: bool = false,
+
+    pub fn glyphCount(self: *const FontAtlas) u32 {
+        return self.cache.count;
+    }
+
+    pub fn atlasUsagePercent(self: *const FontAtlas) f32 {
+        const used_y: f32 = @floatFromInt(@min(atlas_dim, self.pack_y + self.pack_row_h));
+        return std.math.clamp((used_y / @as(f32, @floatFromInt(atlas_dim))) * 100.0, 0.0, 100.0);
+    }
 
     pub fn setup(self: *FontAtlas, sizes_logical: [slot_count]f32, dpi_scale: f32) bool {
         self.sizes_logical = sizes_logical;
