@@ -252,7 +252,7 @@ fn buildSceneTab(ctx: *ziui.Context, dt: f32, fb_w: i32, fb_h: i32) void {
     // Collapsible runtime & retained-tree telemetry
     _ = ctx.collapsibleHeader("Runtime & Cache", &app_state.show_tree_stats);
     if (app_state.show_tree_stats) {
-        ctx.beginCard("runtime_card", .{ .pixels = 136.0 });
+        ctx.beginCard("runtime_card", .fit);
         var buf_fps: [24]u8 = undefined;
         const fps = if (dt > 0.0001) 1.0 / dt else 0.0;
         ctx.metricRow("Frame Rate", ziui.formatLabel(&buf_fps, "{d:.0} fps", .{fps}, "--"));
@@ -327,14 +327,14 @@ fn buildWidgetsTab(ctx: *ziui.Context) void {
     ctx.endContainer();
 
     ctx.section("CHECKBOXES");
-    ctx.beginCard("check_card", .{ .pixels = 108.0 });
+    ctx.beginCard("check_card", .fit);
     _ = ctx.checkbox("Enable VSync", &app_state.check_vsync);
     _ = ctx.checkbox("4x MSAA", &app_state.check_aa);
     _ = ctx.checkbox("Debug Overlay", &app_state.check_debug);
     ctx.endContainer();
 
     ctx.section("RADIO GROUP");
-    ctx.beginCard("radio_card", .{ .pixels = 108.0 });
+    ctx.beginCard("radio_card", .fit);
     if (ctx.radio("Low Quality", app_state.radio_quality == 0)) app_state.radio_quality = 0;
     if (ctx.radio("Balanced", app_state.radio_quality == 1)) app_state.radio_quality = 1;
     if (ctx.radio("Ultra", app_state.radio_quality == 2)) app_state.radio_quality = 2;

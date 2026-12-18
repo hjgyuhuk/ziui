@@ -136,6 +136,21 @@ pub const UiContext = struct {
         return self.font_atlas.measureWidth(ui_render.slotForStyle(text_style), text);
     }
 
+    pub fn measureWrappedTextHeight(self: *UiContext, text_style: TextStyle, text: []const u8, max_w: f32) f32 {
+        const line_h: f32 = switch (text_style) {
+            .title => 22.0,
+            .body => 18.0,
+            .caption => 15.0,
+        };
+        return renderer2d.Renderer2D.measureWrappedHeight(
+            &self.font_atlas,
+            ui_render.slotForStyle(text_style),
+            text,
+            max_w,
+            line_h,
+        );
+    }
+
     pub fn beginFrame(self: *UiContext, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void {
         self.fb_w = @max(1, fb_w);
         self.fb_h = @max(1, fb_h);
@@ -205,7 +220,7 @@ pub const UiContext = struct {
             self.ime_caret_h,
         );
 
-        self.tree.layoutTree();
+        self.tree.layoutTreeWithMeasure(self, UiContext.measureWrappedTextHeight);
         self.tree.pruneStaleNodes();
 
         ui_render.renderTree(

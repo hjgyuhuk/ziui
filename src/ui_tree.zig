@@ -54,6 +54,7 @@ pub const Axis = enum {
 pub const SizeSpec = union(enum) {
     pixels: f32,
     grow: f32,
+    fit,
 };
 
 pub const WidgetKind = enum {
@@ -146,6 +147,8 @@ pub const UiNode = struct {
 
     // Retained across frames
     rect: Rect = .{},
+    measured_w: f32 = 0.0,
+    measured_h: f32 = 0.0,
     hover_t: f32 = 0.0,
     active_t: f32 = 0.0,
     cursor_pos: u16 = 0,
@@ -481,17 +484,160 @@ pub const UiTree = struct {
         node.cached_value_w = measure_fn(measure_ctx, style, node.valueSlice());
     }
 
-    /// Computes screen-space Rects top-down for the current frame's tree.
+    fn noopWrappedHeight(_: void, text_style: TextStyle, _: []const u8, _: f32) f32 {
+        return switch (text_style) {
+            .title => 22.0,
+            .body => 18.0,
+            .caption => 15.0,
+        };
+    }
+
+    /// Computes screen-space Rects using two-pass O(N) layout (Constraints Down, Sizes Up -> Place).
     pub fn layoutTree(self: *UiTree) void {
+        self.layoutTreeWithMeasure({}, noopWrappedHeight);
+    }
+
+    /// Two-pass O(N) layout with a comptime text-wrap height callback (keeps `ui_tree` free of GPU/font imports).
+    pub fn layoutTreeWithMeasure(
+        self: *UiTree,
+        measure_ctx: anytype,
+        comptime measure_wrapped_h_fn: fn (@TypeOf(measure_ctx), TextStyle, []const u8, f32) f32,
+    ) void {
         if (self.root_idx != null_node) {
-            self.layoutChildren(self.root_idx);
+            const root_w = self.nodes[self.root_idx].rect.w;
+            self.measureSubtree(self.root_idx, root_w, measure_ctx, measure_wrapped_h_fn);
+            self.placeSubtree(self.root_idx);
         }
         if (self.modal_root_idx != null_node) {
-            self.layoutChildren(self.modal_root_idx);
+            const modal_w = self.nodes[self.modal_root_idx].rect.w;
+            self.measureSubtree(self.modal_root_idx, modal_w, measure_ctx, measure_wrapped_h_fn);
+            self.placeSubtree(self.modal_root_idx);
         }
     }
 
-    fn layoutChildren(self: *UiTree, parent_idx: NodeIdx) void {
+    /// Pass 1 (Constraints Down, Sizes Up): propagates known width constraints downward
+    /// and bubbles `.fit` intrinsic sizes upward in strict O(N).
+    fn measureSubtree(
+        self: *UiTree,
+        idx: NodeIdx,
+        avail_w: f32,
+        measure_ctx: anytype,
+        comptime measure_wrapped_h_fn: fn (@TypeOf(measure_ctx), TextStyle, []const u8, f32) f32,
+    ) void {
+        var node = &self.nodes[idx];
+        const constrained_w = switch (node.spec.size_x) {
+            .pixels => |px| px,
+            .grow, .fit => avail_w,
+        };
+
+        if (node.first_child == null_node) {
+            const intrinsic_w: f32 = switch (node.spec.kind) {
+                .badge => node.cached_text_w + 16.0,
+                .button => node.cached_text_w + @max(node.spec.padding * 2.0, 16.0),
+                .label => node.cached_text_w + node.spec.padding * 2.0,
+                else => 0.0,
+            };
+            const intrinsic_h: f32 = switch (node.spec.kind) {
+                .wrapped_text => measure_wrapped_h_fn(
+                    measure_ctx,
+                    node.spec.text_style,
+                    node.valueSlice(),
+                    @max(16.0, constrained_w),
+                ),
+                else => 0.0,
+            };
+            node.measured_w = switch (node.spec.size_x) {
+                .pixels => |px| px,
+                .fit => intrinsic_w,
+                .grow => 0.0,
+            };
+            node.measured_h = switch (node.spec.size_y) {
+                .pixels => |px| px,
+                .fit => intrinsic_h,
+                .grow => 0.0,
+            };
+            return;
+        }
+
+        const axis = node.spec.axis;
+        const gap = node.spec.gap;
+        const pad2 = node.spec.padding * 2.0;
+        const gutter: f32 = if (node.hasVerticalScrollbar()) scrollbar_gutter else 0.0;
+        const inner_w = @max(0.0, constrained_w - pad2 - gutter);
+
+        var child_count: u32 = 0;
+        var sum_w: f32 = 0.0;
+        var sum_h: f32 = 0.0;
+        var max_w: f32 = 0.0;
+        var max_h: f32 = 0.0;
+
+        if (axis == .vertical) {
+            var c = node.first_child;
+            while (c != null_node) : (c = self.nodes[c].next_sibling) {
+                child_count += 1;
+                self.measureSubtree(c, inner_w, measure_ctx, measure_wrapped_h_fn);
+                const ch = &self.nodes[c];
+                sum_w += ch.measured_w;
+                sum_h += ch.measured_h;
+                max_w = @max(max_w, ch.measured_w);
+                max_h = @max(max_h, ch.measured_h);
+            }
+        } else {
+            // Horizontal container: measure non-.grow children first so .grow columns get exact remaining width (still O(N), 1 recursion per child)
+            var fixed_w: f32 = 0.0;
+            var total_grow: f32 = 0.0;
+            var c = node.first_child;
+            while (c != null_node) : (c = self.nodes[c].next_sibling) {
+                child_count += 1;
+                switch (self.nodes[c].spec.size_x) {
+                    .grow => |w| total_grow += @max(0.0, w),
+                    .pixels, .fit => {
+                        self.measureSubtree(c, inner_w, measure_ctx, measure_wrapped_h_fn);
+                        const ch = &self.nodes[c];
+                        fixed_w += ch.measured_w;
+                        sum_w += ch.measured_w;
+                        sum_h += ch.measured_h;
+                        max_w = @max(max_w, ch.measured_w);
+                        max_h = @max(max_h, ch.measured_h);
+                    },
+                }
+            }
+            const horiz_gap = if (child_count > 1) gap * @as(f32, @floatFromInt(child_count - 1)) else 0.0;
+            const remain_w = @max(0.0, inner_w - fixed_w - horiz_gap);
+            c = node.first_child;
+            while (c != null_node) : (c = self.nodes[c].next_sibling) {
+                if (self.nodes[c].spec.size_x == .grow) {
+                    const weight = @max(0.0, self.nodes[c].spec.size_x.grow);
+                    const col_w = if (total_grow > 0.0) remain_w * (weight / total_grow) else 0.0;
+                    self.measureSubtree(c, col_w, measure_ctx, measure_wrapped_h_fn);
+                    const ch = &self.nodes[c];
+                    sum_w += ch.measured_w;
+                    sum_h += ch.measured_h;
+                    max_w = @max(max_w, ch.measured_w);
+                    max_h = @max(max_h, ch.measured_h);
+                }
+            }
+        }
+
+        const total_gap = if (child_count > 1) gap * @as(f32, @floatFromInt(child_count - 1)) else 0.0;
+        const fit_w = (if (axis == .horizontal) sum_w + total_gap else max_w) + pad2;
+        const fit_h = (if (axis == .vertical) sum_h + total_gap else max_h) + pad2;
+
+        node = &self.nodes[idx];
+        node.measured_w = switch (node.spec.size_x) {
+            .pixels => |px| px,
+            .fit => fit_w,
+            .grow => 0.0,
+        };
+        node.measured_h = switch (node.spec.size_y) {
+            .pixels => |px| px,
+            .fit => fit_h,
+            .grow => 0.0,
+        };
+    }
+
+    /// Pass 2 (Place): distributes remaining space to `.grow` children and assigns final screen Rects.
+    fn placeSubtree(self: *UiTree, parent_idx: NodeIdx) void {
         const parent = &self.nodes[parent_idx];
         const inner = parent.rect.inset(parent.spec.padding);
         const axis = parent.spec.axis;
@@ -504,9 +650,11 @@ pub const UiTree = struct {
         var c = parent.first_child;
         while (c != null_node) : (c = self.nodes[c].next_sibling) {
             child_count += 1;
-            const size_main = if (axis == .vertical) self.nodes[c].spec.size_y else self.nodes[c].spec.size_x;
+            const ch = &self.nodes[c];
+            const size_main = if (axis == .vertical) ch.spec.size_y else ch.spec.size_x;
             switch (size_main) {
                 .pixels => |px| fixed_main += px,
+                .fit => fixed_main += if (axis == .vertical) ch.measured_h else ch.measured_w,
                 .grow => |w| total_grow += @max(0.0, w),
             }
         }
@@ -539,6 +687,7 @@ pub const UiTree = struct {
 
             const w = switch (child.spec.size_x) {
                 .pixels => |px| px,
+                .fit => child.measured_w,
                 .grow => |weight| if (axis == .horizontal)
                     (if (total_grow > 0.0) remain_main * (weight / total_grow) else 0.0)
                 else
@@ -546,6 +695,7 @@ pub const UiTree = struct {
             };
             const h = switch (child.spec.size_y) {
                 .pixels => |px| px,
+                .fit => child.measured_h,
                 .grow => |weight| if (axis == .vertical)
                     (if (total_grow > 0.0) remain_main * (weight / total_grow) else 0.0)
                 else
@@ -560,7 +710,7 @@ pub const UiTree = struct {
             cursor += (if (axis == .vertical) h else w) + gap;
 
             if (child.first_child != null_node) {
-                self.layoutChildren(c);
+                self.placeSubtree(c);
             }
         }
     }
@@ -712,4 +862,100 @@ test "UiTree text cache skips re-measuring unchanged text and invalidates on epo
 test "visibleLabel strips ## salt suffix" {
     try std.testing.expectEqualStrings("Reset", visibleLabel("Reset##btn_1"));
     try std.testing.expectEqualStrings("Plain", visibleLabel("Plain"));
+}
+
+fn dummyWrappedMeasure(_: void, _: TextStyle, text: []const u8, max_w: f32) f32 {
+    const chars_per_line = @max(@as(f32, 1.0), @floor(max_w / 10.0));
+    const lines = @ceil(@as(f32, @floatFromInt(text.len)) / chars_per_line);
+    return @max(@as(f32, 1.0), lines) * 18.0;
+}
+
+test "Two-pass layout resolves .fit card height, .fit badge width, and wrapped text on frame 1" {
+    var tree: UiTree = .{};
+    tree.beginFrame(.{ .x = 0, .y = 0, .w = 240, .h = 600 });
+
+    const col = tree.acquireNode("sidebar", .{
+        .kind = .container,
+        .axis = .vertical,
+        .size_x = .{ .pixels = 220 },
+        .size_y = .{ .grow = 1.0 },
+        .padding = 10,
+        .gap = 8,
+    });
+    tree.pushParent(col);
+
+    // Card with .fit height containing 1 fixed row (20px) + 1 wrapped text (width = 220 - 20 - 20 = 180px -> 18 chars/line)
+    const card = tree.acquireNode("card", .{
+        .kind = .container,
+        .axis = .vertical,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .padding = 10,
+        .gap = 6,
+    });
+    tree.pushParent(card);
+
+    const badge = tree.acquireNode("b1", .{
+        .kind = .badge,
+        .size_x = .fit,
+        .size_y = .{ .pixels = 20 },
+    });
+    tree.syncTextCache(badge, "Ready", .caption, {}, dummyMeasure); // 5 * 8 = 40 -> +16 = 56
+
+    const wt = tree.acquireNode("wt", .{
+        .kind = .wrapped_text,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .text_style = .body,
+    });
+    const sample = "123456789012345678901234567890123456"; // 36 chars @ 180px (18/line) => 2 lines => 36px
+    @memcpy(tree.nodes[wt].value_buf[0..sample.len], sample);
+    tree.nodes[wt].value_len = @intCast(sample.len);
+
+    tree.popParent(); // card
+    tree.popParent(); // sidebar
+
+    tree.layoutTreeWithMeasure({}, dummyWrappedMeasure);
+
+    try std.testing.expectApproxEqAbs(@as(f32, 56.0), tree.nodes[badge].rect.w, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 36.0), tree.nodes[wt].rect.h, 1e-4);
+    // card height = padding(20) + badge(20) + gap(6) + wt(36) = 82px
+    try std.testing.expectApproxEqAbs(@as(f32, 82.0), tree.nodes[card].rect.h, 1e-4);
+}
+
+test "Horizontal container splits avail_w across .pixels and .grow columns in Pass 1" {
+    var tree: UiTree = .{};
+    tree.beginFrame(.{ .x = 0, .y = 0, .w = 300, .h = 200 });
+
+    const row = tree.acquireNode("row", .{
+        .kind = .container,
+        .axis = .horizontal,
+        .size_x = .{ .pixels = 300 },
+        .size_y = .fit,
+        .gap = 10,
+    });
+    tree.pushParent(row);
+
+    _ = tree.acquireNode("fixed_col", .{
+        .kind = .container,
+        .size_x = .{ .pixels = 190 },
+        .size_y = .{ .pixels = 20 },
+    });
+    // Remaining width for grow_col = 300 - 190 - 10 = 100px -> 10 chars/line -> 30 chars = 3 lines = 54px
+    const wt = tree.acquireNode("grow_wt", .{
+        .kind = .wrapped_text,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .text_style = .body,
+    });
+    const sample = "123456789012345678901234567890";
+    @memcpy(tree.nodes[wt].value_buf[0..sample.len], sample);
+    tree.nodes[wt].value_len = @intCast(sample.len);
+
+    tree.popParent();
+    tree.layoutTreeWithMeasure({}, dummyWrappedMeasure);
+
+    try std.testing.expectApproxEqAbs(@as(f32, 100.0), tree.nodes[wt].rect.w, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 54.0), tree.nodes[wt].rect.h, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 54.0), tree.nodes[row].rect.h, 1e-4);
 }

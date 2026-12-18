@@ -797,7 +797,7 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, canvas_rect: z
             const thumb_w = @max(24.0, @round(iw * scale));
             const thumb_h = @max(24.0, @round(ih * scale));
 
-            ctx.beginCard("info_card", .{ .pixels = 132.0 + thumb_h });
+            ctx.beginCard("info_card", .fit);
             ctx.image("thumb_preview", state.loaded.view, state.smp_linear, .{ .pixels = thumb_w }, .{ .pixels = thumb_h }, true);
             ctx.tooltip("Live RGBA8 thumbnail via ctx.image()");
 
@@ -816,7 +816,7 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, canvas_rect: z
             ctx.metricRow("Frames", ziui.formatLabel(&buf_frames, "{d}", .{state.loaded.frame_count}, "1"));
             ctx.endContainer();
         } else {
-            ctx.beginCard("info_card", .{ .pixels = 48.0 });
+            ctx.beginCard("info_card", .fit);
             ctx.label("empty_info", "No image loaded", .body, true);
             ctx.endContainer();
         }

@@ -3,8 +3,6 @@ const sokol = @import("sokol");
 const sg = sokol.gfx;
 const ui = @import("../ui.zig");
 const ui_tree = @import("../ui_tree.zig");
-const ui_render = @import("../ui_render.zig");
-const renderer2d = @import("../renderer2d.zig");
 const input = @import("../input.zig");
 
 const UiContext = ui.UiContext;
@@ -146,17 +144,12 @@ pub fn labelEllipsis(ctx: *UiContext, id_with_salt: []const u8, text: []const u8
     ctx.tree.syncTextCache(idx, text, text_style, ctx, UiContext.measureStyleText);
 }
 
-/// Multi-line read-only wrapped text (up to 256 UTF-8 bytes) that auto-sizes its vertical height.
+/// Multi-line read-only wrapped text (up to 256 UTF-8 bytes) auto-sized during Pass 1 layout.
 pub fn textWrapped(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
-    const line_h: f32 = switch (text_style) {
-        .title => 22.0,
-        .body => 18.0,
-        .caption => 15.0,
-    };
     const idx = ctx.tree.acquireNode(id_with_salt, .{
         .kind = .wrapped_text,
         .size_x = .{ .grow = 1.0 },
-        .size_y = .{ .pixels = line_h },
+        .size_y = .fit,
         .text_style = text_style,
         .muted_text = muted,
     });
@@ -166,21 +159,6 @@ pub fn textWrapped(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, 
     const copy_len = input.clampToUtf8Boundary(text, ui_tree.max_value_bytes);
     @memcpy(node.value_buf[0..copy_len], text[0..copy_len]);
     node.value_len = @intCast(copy_len);
-
-    var avail_w: f32 = 240.0;
-    if (node.hasLayoutFromPrevFrame(ctx.tree.frame_idx) and node.rect.w > 16.0) {
-        avail_w = node.rect.w;
-    } else if (node.parent != ui_tree.null_node) {
-        const p = &ctx.tree.nodes[node.parent];
-        if (p.rect.w > 16.0) {
-            const gutter: f32 = if (p.hasVerticalScrollbar()) ui_tree.scrollbar_gutter else 0.0;
-            avail_w = @max(16.0, p.rect.w - p.spec.padding * 2.0 - gutter);
-        }
-    }
-
-    const slot = ui_render.slotForStyle(text_style);
-    const total_h = renderer2d.Renderer2D.measureWrappedHeight(&ctx.font_atlas, slot, node.valueSlice(), avail_w, line_h);
-    node.spec.size_y = .{ .pixels = total_h };
 }
 
 /// Selectable list row with hover/selected highlight, ellipsis truncation, double-click, and right-click detection.
@@ -438,15 +416,12 @@ pub fn progressBar(ctx: *UiContext, id: []const u8, fraction: f32) void {
 pub fn badge(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
     const idx = ctx.tree.acquireNode(id_with_salt, .{
         .kind = .badge,
-        .size_x = .{ .pixels = 16.0 },
+        .size_x = .fit,
         .size_y = .{ .pixels = 20.0 },
         .text_style = .caption,
         .tone = tone,
     });
     ctx.tree.syncTextCache(idx, text, .caption, ctx, UiContext.measureStyleText);
-    if (idx != ui_tree.null_node) {
-        ctx.tree.nodes[idx].spec.size_x = .{ .pixels = ctx.tree.nodes[idx].cached_text_w + 16.0 };
-    }
 }
 
 /// Embedded RGBA8 texture widget (for thumbnails, icons, or custom previews).
