@@ -945,18 +945,19 @@ pub fn renderPerfOverlay(
     renderer: *renderer2d.Renderer2D,
     logical_w: f32,
     logical_h: f32,
+    top_offset: f32,
 ) void {
     const margin: f32 = 12.0;
     const pad: f32 = 10.0;
     const line_h: f32 = 16.0;
     const box_w: f32 = 220.0;
     const box_h: f32 = pad * 2.0 + line_h * 5.0;
-    if (logical_w < box_w + margin * 2.0 or logical_h < box_h + margin * 2.0) return;
+    if (logical_w < box_w + margin * 2.0 or logical_h < top_offset + box_h + margin * 2.0) return;
 
     renderer.resetScissor();
     const rect = Rect{
         .x = logical_w - margin - box_w,
-        .y = margin,
+        .y = top_offset + margin,
         .w = box_w,
         .h = box_h,
     };

@@ -356,6 +356,7 @@ pub const csd_titlebar_height: f32 = 32.0;
 /// (e.g. GNOME Wayland without `xdg-decoration`). Returns `true` when rendered (height = 32px).
 pub fn windowTitleBar(ctx: *UiContext, id: []const u8, title: []const u8) bool {
     if (!window.usesClientSideDecoration()) return false;
+    ctx.top_chrome_h += csd_titlebar_height;
 
     beginRow(ctx, id, .{
         .size_x = .{ .grow = 1.0 },
@@ -366,7 +367,7 @@ pub fn windowTitleBar(ctx: *UiContext, id: []const u8, title: []const u8) bool {
         .draw_border = true,
     });
 
-    // Draggable title area (press initiates compositor move; double-click toggles maximize)
+    // Draggable title area (press initiates compositor move)
     const drag_idx = ctx.tree.acquireNode("__csd_drag", .{
         .kind = .label,
         .size_x = .{ .grow = 1.0 },
@@ -378,29 +379,9 @@ pub fn windowTitleBar(ctx: *UiContext, id: []const u8, title: []const u8) bool {
     ctx.tree.syncTextCache(drag_idx, title, .body, ctx, UiContext.measureStyleText);
     const drag_sig = ctx.interactWithNode(drag_idx, null);
     if (drag_sig.pressed and drag_idx != ui_tree.null_node) {
-        const key = ctx.tree.nodes[drag_idx].key;
-        if (ctx.last_click_key == key and (ctx.elapsed_time - ctx.last_click_time) <= 0.35) {
-            ctx.last_click_key = 0;
-            window.toggleMaximize();
-        } else {
-            ctx.last_click_key = key;
-            ctx.last_click_time = ctx.elapsed_time;
-            ctx.active_key = 0;
-            ctx.input.mouse_down = false;
-            window.beginWindowMove();
-        }
-    }
-
-    // Maximize button
-    const max_idx = ctx.tree.acquireNode("__csd_max", .{
-        .kind = .button,
-        .size_x = .{ .pixels = 26.0 },
-        .size_y = .{ .pixels = 24.0 },
-        .text_style = .caption,
-    });
-    ctx.tree.syncTextCache(max_idx, "□", .caption, ctx, UiContext.measureStyleText);
-    if (ctx.interactWithNode(max_idx, null).clicked) {
-        window.toggleMaximize();
+        ctx.active_key = 0;
+        ctx.input.mouse_down = false;
+        window.beginWindowMove();
     }
 
     // Close button

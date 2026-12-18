@@ -276,6 +276,7 @@ pub fn contextMenu(ctx: *UiContext, id: []const u8, items: []const MenuItem) ?us
 
 /// Begins a horizontal desktop-style menu bar container. Must be paired with `endMenuBar`.
 pub fn beginMenuBar(ctx: *UiContext, id: []const u8) void {
+    ctx.top_chrome_h += 28.0;
     ctx.beginRow(id, .{
         .size_x = .{ .grow = 1.0 },
         .size_y = .{ .pixels = 28.0 },

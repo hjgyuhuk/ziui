@@ -62,6 +62,7 @@ pub const UiContext = struct {
     blink_time: f32 = 0.0,
     has_active_anim: bool = false,
     perf_overlay_active: bool = false,
+    top_chrome_h: f32 = 0.0,
 
     active_key: u64 = 0,
     hot_key: u64 = 0,
@@ -178,6 +179,7 @@ pub const UiContext = struct {
         self.blink_time += dt;
         self.has_active_anim = false;
         self.perf_overlay_active = false;
+        self.top_chrome_h = 0.0;
         self.renderer.text_gamma = if (self.theme_mode == .light) 0.78 else 1.08;
         self.toasts.tick(dt);
         self.hot_key = 0;
@@ -292,7 +294,7 @@ pub const UiContext = struct {
             ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
         }
         if (self.perf_overlay_active) {
-            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h);
+            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.top_chrome_h);
         }
 
         self.renderer.upload(&self.font_atlas);
