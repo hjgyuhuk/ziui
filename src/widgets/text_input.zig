@@ -32,7 +32,7 @@ fn insertFilteredSingleLine(dst: []u8, len: *usize, cursor: *usize, raw: []const
 }
 
 pub fn textInput(ctx: *UiContext, label_with_salt: []const u8, buf: []u8, len: *usize) bool {
-    return textInputInternal(ctx, label_with_salt, "Type here...", buf, len, false, false);
+    return textInputInternal(ctx, label_with_salt, ctx.strings.text_input_placeholder, buf, len, false, false);
 }
 
 pub fn textInputWithPlaceholder(ctx: *UiContext, label_with_salt: []const u8, placeholder: []const u8, buf: []u8, len: *usize) bool {
@@ -40,7 +40,7 @@ pub fn textInputWithPlaceholder(ctx: *UiContext, label_with_salt: []const u8, pl
 }
 
 pub fn searchInput(ctx: *UiContext, id_with_salt: []const u8, placeholder: []const u8, buf: []u8, len: *usize) bool {
-    const effective_placeholder = if (placeholder.len > 0) placeholder else "Search...";
+    const effective_placeholder = if (placeholder.len > 0) placeholder else ctx.strings.search_placeholder;
     return textInputInternal(ctx, id_with_salt, effective_placeholder, buf, len, true, true);
 }
 

@@ -12,6 +12,108 @@ const PendingDialog = enum {
     save_file,
 };
 
+const Lang = enum {
+    en,
+    zh_cn,
+    ja,
+
+    fn localeTag(self: Lang) []const u8 {
+        return switch (self) {
+            .en => "en",
+            .zh_cn => "zh-CN",
+            .ja => "ja",
+        };
+    }
+
+    fn uiStrings(self: Lang) ziui.UiStrings {
+        return switch (self) {
+            .en => .{},
+            .zh_cn => .{
+                .text_input_placeholder = "请输入文本...",
+                .search_placeholder = "搜索...",
+                .perf_fps_frame = "帧率 / 耗时",
+                .perf_framebuffer = "帧缓冲",
+                .perf_nodes = "节点 (活跃/空闲)",
+                .perf_quads_batches = "图元 / 批次",
+                .perf_text_cache = "文本缓存命中",
+                .perf_atlas_glyphs = "字形图集",
+                .hud_fps = "帧率",
+                .hud_nodes = "节点",
+                .hud_draw = "绘制",
+                .hud_cache = "缓存",
+                .hud_atlas = "图集",
+            },
+            .ja => .{
+                .text_input_placeholder = "ここに入力...",
+                .search_placeholder = "検索...",
+                .perf_fps_frame = "FPS / フレーム",
+                .perf_framebuffer = "フレームバッファ",
+                .perf_nodes = "ノード (稼働/空き)",
+                .perf_quads_batches = "クワッド / バッチ",
+                .perf_text_cache = "テキストキャッシュ",
+                .perf_atlas_glyphs = "アトラスグリフ",
+                .hud_fps = "FPS",
+                .hud_nodes = "ノード",
+                .hud_draw = "描画",
+                .hud_cache = "キャッシュ",
+                .hud_atlas = "アトラス",
+            },
+        };
+    }
+};
+
+const TextKey = enum {
+    menu_file,
+    menu_edit,
+    menu_view,
+    menu_lang,
+    nav_scene,
+    nav_widgets,
+    nav_list,
+    footer_hint,
+};
+
+fn tr(lang: Lang, key: TextKey) []const u8 {
+    return switch (lang) {
+        .en => switch (key) {
+            .menu_file => "File##mb_file",
+            .menu_edit => "Edit##mb_edit",
+            .menu_view => "View##mb_view",
+            .menu_lang => "Language##mb_lang",
+            .nav_scene => "Scene & 3D Stress##nav_scene",
+            .nav_widgets => "Widgets##nav_widgets",
+            .nav_list => "Tree & Virtual Table##nav_list",
+            .footer_hint => "[Space] Pause  [R] Reset",
+        },
+        .zh_cn => switch (key) {
+            .menu_file => "文件##mb_file",
+            .menu_edit => "编辑##mb_edit",
+            .menu_view => "视图##mb_view",
+            .menu_lang => "语言##mb_lang",
+            .nav_scene => "场景与 3D 压测##nav_scene",
+            .nav_widgets => "组件展示##nav_widgets",
+            .nav_list => "树形与虚拟表格##nav_list",
+            .footer_hint => "[Space] 暂停  [R] 重置  (直/骨/海)",
+        },
+        .ja => switch (key) {
+            .menu_file => "ファイル##mb_file",
+            .menu_edit => "編集##mb_edit",
+            .menu_view => "表示##mb_view",
+            .menu_lang => "言語##mb_lang",
+            .nav_scene => "シーン・3D負荷##nav_scene",
+            .nav_widgets => "ウィジェット##nav_widgets",
+            .nav_list => "ツリー・仮想表##nav_list",
+            .footer_hint => "[Space] 一時停止  [R] リセット  (直/骨/海)",
+        },
+    };
+}
+
+fn applyLanguage(lang: Lang) void {
+    app_state.lang = lang;
+    app_state.ui_ctx.strings = lang.uiStrings();
+    app_state.ui_ctx.setLocale(lang.localeTag());
+}
+
 const AppState = struct {
     pass_action: sg.PassAction = .{},
     ui_ctx: ziui.Context = .{},
@@ -20,6 +122,7 @@ const AppState = struct {
 
     sidebar_width: f32 = 300.0,
     sidebar_open: bool = true,
+    lang: Lang = .en,
     active_tab: usize = 0,
     shape_idx: usize = 3,
     effect_idx: usize = 0,
@@ -292,7 +395,7 @@ fn buildMenuBar(ctx: *ziui.Context) void {
         .{ .separator = true },
         .{ .label = "Quit", .shortcut = "Esc" },
     };
-    if (ctx.beginMenu("File##mb_file", &file_items)) |picked| {
+    if (ctx.beginMenu(tr(app_state.lang, .menu_file), &file_items)) |picked| {
         switch (picked) {
             0 => app_state.pending_dialog = .open_file,
             1 => app_state.pending_dialog = .save_file,
@@ -307,7 +410,7 @@ fn buildMenuBar(ctx: *ziui.Context) void {
         .{ .separator = true },
         .{ .label = "Toggle Form Lock" },
     };
-    if (ctx.beginMenu("Edit##mb_edit", &edit_items)) |picked| {
+    if (ctx.beginMenu(tr(app_state.lang, .menu_edit), &edit_items)) |picked| {
         switch (picked) {
             0 => {
                 app_state.params = .{};
@@ -330,7 +433,7 @@ fn buildMenuBar(ctx: *ziui.Context) void {
         .{ .label = "Widgets Tab" },
         .{ .label = "List Tab" },
     };
-    if (ctx.beginMenu("View##mb_view", &view_items)) |picked| {
+    if (ctx.beginMenu(tr(app_state.lang, .menu_view), &view_items)) |picked| {
         switch (picked) {
             0 => app_state.sidebar_open = !app_state.sidebar_open,
             1 => _ = ctx.toggleThemeMode(),
@@ -347,6 +450,20 @@ fn buildMenuBar(ctx: *ziui.Context) void {
                 app_state.sidebar_open = true;
                 app_state.active_tab = 2;
             },
+            else => {},
+        }
+    }
+
+    const lang_items = [_]ziui.MenuItem{
+        .{ .label = "English (en)" },
+        .{ .label = "简体中文 (zh-CN)" },
+        .{ .label = "日本語 (ja)" },
+    };
+    if (ctx.beginMenu(tr(app_state.lang, .menu_lang), &lang_items)) |picked| {
+        switch (picked) {
+            0 => applyLanguage(.en),
+            1 => applyLanguage(.zh_cn),
+            2 => applyLanguage(.ja),
             else => {},
         }
     }
@@ -373,9 +490,9 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
 
     // Sidebar navigation (switching sections automatically prunes inactive subtree)
     ctx.beginColumn("sidebar_nav", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 2.0 });
-    if (ctx.navItem("Scene & 3D Stress##nav_scene", app_state.active_tab == 0)) app_state.active_tab = 0;
-    if (ctx.navItemWithBadge("Widgets##nav_widgets", "New", app_state.active_tab == 1)) app_state.active_tab = 1;
-    if (ctx.navItemWithBadge("Tree & Virtual Table##nav_list", "10K", app_state.active_tab == 2)) app_state.active_tab = 2;
+    if (ctx.navItem(tr(app_state.lang, .nav_scene), app_state.active_tab == 0)) app_state.active_tab = 0;
+    if (ctx.navItemWithBadge(tr(app_state.lang, .nav_widgets), "New", app_state.active_tab == 1)) app_state.active_tab = 1;
+    if (ctx.navItemWithBadge(tr(app_state.lang, .nav_list), "10K", app_state.active_tab == 2)) app_state.active_tab = 2;
     ctx.endContainer();
     ctx.separator("nav_sep");
 
@@ -395,7 +512,7 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
         ctx.endScrollArea();
     }
 
-    ctx.label("footer_hint", "[Space] Pause  [R] Reset", .caption, true);
+    ctx.label("footer_hint", tr(app_state.lang, .footer_hint), .caption, true);
     ctx.endContainer();
 
     _ = ctx.verticalSplitter("main_splitter", &app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
@@ -414,11 +531,11 @@ fn buildConfirmModal(ctx: *ziui.Context) void {
         ctx.textWrapped("modal_desc", msg, .body, false);
         ctx.spacer("modal_flex", .{ .grow = 1.0 });
         ctx.beginRow("modal_actions", .{ .size_y = .{ .pixels = 28.0 }, .gap = 8.0 });
-        if (ctx.button("Cancel##modal", false)) {
+        if (ctx.button("Cancel##modal_cancel", false)) {
             app_state.show_modal = false;
             setListAction("Modal cancelled");
         }
-        if (ctx.button("Confirm##modal", true)) {
+        if (ctx.button("Confirm##modal_confirm", true)) {
             app_state.show_modal = false;
             var act_buf: [64]u8 = undefined;
             const done_msg = ziui.formatLabel(&act_buf, "Confirmed item #{d}", .{app_state.list_selected + 1}, "Confirmed");

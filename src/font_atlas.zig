@@ -91,6 +91,8 @@ pub const FontAtlas = struct {
     dirty_y1: i32 = 0,
     was_reset_this_frame: bool = false,
     ready: bool = false,
+    locale_buf: [32]u8 = undefined,
+    locale_len: u8 = 0,
 
     pub fn glyphCount(self: *const FontAtlas) u32 {
         return self.cache.count;
@@ -179,6 +181,28 @@ pub const FontAtlas = struct {
         self.resetPacking(scale);
         self.was_reset_this_frame = true;
         return true;
+    }
+
+    /// Updates the active font locale (e.g. `"en"`, `"zh-CN"`, `"zh-TW"`, `"ja"`),
+    /// clearing cached glyphs and re-querying metrics so locale-specific CJK variants take effect.
+    pub fn setLocale(self: *FontAtlas, locale: []const u8) bool {
+        const n = @min(locale.len, self.locale_buf.len);
+        const cur = self.locale_buf[0..self.locale_len];
+        if (std.mem.eql(u8, cur, locale[0..n])) return false;
+
+        @memcpy(self.locale_buf[0..n], locale[0..n]);
+        self.locale_len = @intCast(n);
+        font_backend.setLocale(self.locale_buf[0..n]);
+
+        if (self.gray_pixels != null) {
+            self.resetPacking(self.dpi_scale);
+            self.was_reset_this_frame = true;
+        }
+        return true;
+    }
+
+    pub fn localeSlice(self: *const FontAtlas) []const u8 {
+        return self.locale_buf[0..self.locale_len];
     }
 
     fn resetPacking(self: *FontAtlas, dpi_scale: f32) void {

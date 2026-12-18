@@ -52,6 +52,10 @@ pub fn rasterizeGlyph(
     return impl.rasterizeGlyph(font_size_px, codepoint, max_w, max_h, out_gray_pixels, out_info);
 }
 
+pub fn setLocale(locale: []const u8) void {
+    impl.setLocale(locale);
+}
+
 pub fn shutdown() void {
     impl.shutdown();
 }

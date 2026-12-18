@@ -125,6 +125,24 @@ pub const ContainerOpts = struct {
     draw_right_border: bool = false,
 };
 
+/// Zero-allocation override table for framework-internal UI strings.
+/// Applications can replace `ctx.strings` when switching locale.
+pub const UiStrings = struct {
+    text_input_placeholder: []const u8 = "Type here...",
+    search_placeholder: []const u8 = "Search...",
+    perf_fps_frame: []const u8 = "FPS / Frame",
+    perf_framebuffer: []const u8 = "Framebuffer",
+    perf_nodes: []const u8 = "Nodes (Act/Free)",
+    perf_quads_batches: []const u8 = "Quads / Batches",
+    perf_text_cache: []const u8 = "Text Cache Hit",
+    perf_atlas_glyphs: []const u8 = "Atlas Glyphs",
+    hud_fps: []const u8 = "FPS",
+    hud_nodes: []const u8 = "Nodes",
+    hud_draw: []const u8 = "Draw",
+    hud_cache: []const u8 = "Cache",
+    hud_atlas: []const u8 = "Atlas",
+};
+
 pub fn formatLabel(buf: []u8, comptime fmt: []const u8, args: anytype, fallback: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, fmt, args) catch fallback;
 }

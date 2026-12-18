@@ -371,12 +371,12 @@ pub const UiTree = struct {
         }
     }
 
-    /// Acquires (or creates) a persistent node keyed by `parent.key + label_with_salt`.
+    /// Acquires (or creates) a persistent node keyed by `parent.key + keyPart(label_with_salt)`.
     /// Only rewires u32 topology indices; preserves cross-frame state (`rect`, `hover_t`, `text_hash`).
     pub fn acquireNode(self: *UiTree, label_with_salt: []const u8, spec: NodeSpec) NodeIdx {
         const parent_idx = self.currentParent();
         const parent_key: u64 = if (parent_idx != null_node) self.nodes[parent_idx].key else 0xCBF29CE484222325;
-        const key = hashBytes(parent_key, label_with_salt);
+        const key = hashBytes(parent_key, keyPart(label_with_salt));
         var final_spec = spec;
         if (self.disabled_depth > 0) {
             final_spec.disabled = true;
@@ -778,6 +778,17 @@ pub fn visibleLabel(label_with_salt: []const u8) []const u8 {
     return label_with_salt;
 }
 
+/// Extracts the stable key portion from `"Display Text##stable_id"`.
+/// When `"##"` is present with a non-empty suffix, only the suffix is hashed so changing
+/// localized display text preserves node identity, focus, hover, scroll, and fold state.
+pub fn keyPart(label_with_salt: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, label_with_salt, "##")) |sep| {
+        const suffix = label_with_salt[sep + 2 ..];
+        if (suffix.len > 0) return suffix;
+    }
+    return label_with_salt;
+}
+
 pub fn hashBytes(seed: u64, bytes: []const u8) u64 {
     var h: u64 = seed;
     for (bytes) |b| {
@@ -889,6 +900,24 @@ test "UiTree text cache skips re-measuring unchanged text and invalidates on epo
 test "visibleLabel strips ## salt suffix" {
     try std.testing.expectEqualStrings("Reset", visibleLabel("Reset##btn_1"));
     try std.testing.expectEqualStrings("Plain", visibleLabel("Plain"));
+    try std.testing.expectEqualStrings("btn_1", keyPart("Reset##btn_1"));
+    try std.testing.expectEqualStrings("btn_1", keyPart("重置##btn_1"));
+    try std.testing.expectEqualStrings("Plain", keyPart("Plain"));
+}
+
+test "UiTree preserves node state across display label localization when ##id stays stable" {
+    var tree: UiTree = .{};
+    tree.beginFrame(.{ .x = 0, .y = 0, .w = 400, .h = 300 });
+    const idx_en = tree.acquireNode("Save##btn_save", .{ .kind = .button, .size_y = .{ .pixels = 28 } });
+    tree.nodes[idx_en].hover_t = 0.75;
+    tree.nodes[idx_en].cursor_pos = 4;
+    tree.pruneStaleNodes();
+
+    tree.beginFrame(.{ .x = 0, .y = 0, .w = 400, .h = 300 });
+    const idx_zh = tree.acquireNode("保存##btn_save", .{ .kind = .button, .size_y = .{ .pixels = 28 } });
+    try std.testing.expectEqual(idx_en, idx_zh);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), tree.nodes[idx_zh].hover_t, 1e-6);
+    try std.testing.expectEqual(@as(u16, 4), tree.nodes[idx_zh].cursor_pos);
 }
 
 fn dummyWrappedMeasure(_: void, _: TextStyle, text: []const u8, max_w: f32) f32 {

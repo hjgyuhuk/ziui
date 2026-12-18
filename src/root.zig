@@ -23,6 +23,7 @@ pub const Color = style.Color;
 pub const Theme = style.Theme;
 pub const ThemeMode = style.ThemeMode;
 pub const ContainerOpts = style.ContainerOpts;
+pub const UiStrings = style.UiStrings;
 pub const InputState = input.InputState;
 pub const VirtualListRange = widgets.layout.VirtualListRange;
 pub const RowResult = widgets.display.RowResult;

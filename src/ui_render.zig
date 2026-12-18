@@ -941,6 +941,7 @@ pub fn renderToasts(
 pub fn renderPerfOverlay(
     p: display_widget.PerfStats,
     theme: *const style.Theme,
+    strings: *const style.UiStrings,
     atlas: *font_atlas.FontAtlas,
     renderer: *renderer2d.Renderer2D,
     logical_w: f32,
@@ -973,7 +974,13 @@ pub fn renderPerfOverlay(
     var b3: [32]u8 = undefined;
     var b4: [32]u8 = undefined;
 
-    const labels = [5][]const u8{ "FPS", "Nodes", "Draw", "Cache", "Atlas" };
+    const labels = [5][]const u8{
+        strings.hud_fps,
+        strings.hud_nodes,
+        strings.hud_draw,
+        strings.hud_cache,
+        strings.hud_atlas,
+    };
     const values = [5][]const u8{
         std.fmt.bufPrint(&b0, "{d:.0} ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--",
         std.fmt.bufPrint(&b1, "{d} act / {d} free", .{ p.active_nodes, p.free_nodes }) catch "--",

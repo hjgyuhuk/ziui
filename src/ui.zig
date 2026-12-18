@@ -23,6 +23,7 @@ pub const Color = style.Color;
 pub const Theme = style.Theme;
 pub const ThemeMode = style.ThemeMode;
 pub const ContainerOpts = style.ContainerOpts;
+pub const UiStrings = style.UiStrings;
 pub const InputState = input.InputState;
 pub const Rect = ui_tree.Rect;
 pub const Axis = ui_tree.Axis;
@@ -48,6 +49,7 @@ const OverlayTextCmd = struct {
 pub const UiContext = struct {
     theme_mode: ThemeMode = .dark,
     theme: Theme = Theme.dark(),
+    strings: UiStrings = .{},
     input: InputState = .{},
     tree: ui_tree.UiTree = .{},
 
@@ -140,6 +142,21 @@ pub const UiContext = struct {
         const next: ThemeMode = if (self.theme_mode == .dark) .light else .dark;
         self.setThemeMode(next);
         return next;
+    }
+
+    /// Switches the active BCP-47 font locale (e.g. `"en"`, `"zh-CN"`, `"zh-TW"`, `"ja"`).
+    /// Updates the platform font backend, clears the glyph atlas, invalidates cached text widths,
+    /// and schedules a redraw so locale-specific CJK variants take effect immediately.
+    pub fn setLocale(self: *UiContext, locale_tag: []const u8) void {
+        if (self.font_atlas.setLocale(locale_tag)) {
+            self.tree.invalidateTextCache();
+            self.has_active_anim = true;
+            window.requestRedraw();
+        }
+    }
+
+    pub fn locale(self: *const UiContext) []const u8 {
+        return self.font_atlas.localeSlice();
     }
 
     pub fn measureStyleText(self: *UiContext, text_style: TextStyle, text: []const u8) f32 {
@@ -294,7 +311,7 @@ pub const UiContext = struct {
             ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
         }
         if (self.perf_overlay_active) {
-            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.top_chrome_h);
+            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.strings, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.top_chrome_h);
         }
 
         self.renderer.upload(&self.font_atlas);

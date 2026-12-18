@@ -16,7 +16,16 @@ extern fn ziui_coretext_rasterize_glyph(
     out_info: *backend.GlyphBitmapInfo,
 ) bool;
 
+extern fn ziui_coretext_set_locale(locale: ?[*:0]const u8) void;
 extern fn ziui_coretext_shutdown() void;
+
+pub fn setLocale(locale: []const u8) void {
+    var zbuf: [32]u8 = undefined;
+    const n = @min(locale.len, zbuf.len - 1);
+    @memcpy(zbuf[0..n], locale[0..n]);
+    zbuf[n] = 0;
+    ziui_coretext_set_locale(if (n > 0) zbuf[0..n :0].ptr else null);
+}
 
 pub fn queryMetrics(font_size_px: f32, out_metrics: *backend.Metrics) bool {
     return ziui_coretext_query_metrics(font_size_px, out_metrics);

@@ -52,8 +52,8 @@ export fn cleanup() void {
 
 Every widget is persisted across frames in a flat node pool keyed by `hash(parent_key, label_with_salt)`.
 
-- **Display vs. Key**: Text before `##` is displayed; the full string (including `##...`) is hashed as the node key.
-  - Example: `ctx.button("Reset##crop", false)` displays `Reset` while staying distinct from `ctx.button("Reset##view", false)`.
+- **Display vs. Key**: Text before `##` is displayed; when `##` has a non-empty suffix, **only the suffix** is hashed as the node key (completely replacing the visible prefix for hashing, so `"Save##btn_save"` and `"保存##btn_save"` share the exact same persistent node across live language switches). Because the prefix is excluded from the key, sibling widgets under the same parent must use distinct `##` suffixes (e.g. `"Cancel##modal_cancel"` and `"Confirm##modal_confirm"`, not `"##modal"` for both). Without `##`, the full string is hashed.
+  - Example: `ctx.button("Reset##crop", false)` displays `Reset` while staying distinct from `ctx.button("Reset##view", false)` and preserving state when localized to `"重置##crop"`.
 - **Uniqueness**: Sibling nodes under the same parent must have unique keys within a frame. Duplicate sibling keys trigger an assertion in Debug builds and are skipped in Release builds to prevent linked-list cycles.
 - **Auto-pruning**: Nodes not touched during a frame are automatically recycled at `endFrame()`.
 
@@ -74,6 +74,7 @@ Exported directly from `ziui`:
 | `ThemeMode` | `enum { dark, light }` | Global theme preset selector |
 | `Color` | `{ r: f32, g: f32, b: f32, a: f32 = 1.0 }` | Constructors: `Color.fromHex(u24, alpha)`, `Color.fromHsv(h, s, v)`, `Color.mix(a, b, t)` |
 | `Theme` | Semantic palette struct | Constructors: `Theme.dark()`, `Theme.light()`, `Theme.forMode(mode)`, `theme.toneColor(tone)` |
+| `UiStrings` | Zero-allocation `[]const u8` string table | Stored on `ctx.strings`; override to localize built-in placeholders and diagnostics labels |
 | `Signal` | `{ hovered, pressed, released, clicked, dragging: bool }` | Returned by `interactWithNode` |
 | `FrameStats` | Tree & cache telemetry struct | Returned by `ctx.stats()` |
 | `PerfStats` | `{ fps, frame_ms, fb_w, fb_h, dpi_scale, active_nodes, free_nodes, quads, batches, text_cache_hit_pct, atlas_glyphs, atlas_usage_pct }` | Returned by `ctx.perfStats()` |
@@ -122,6 +123,8 @@ pub const ContainerOpts = struct {
 |---|---|---|
 | `setThemeMode` | `fn (*Context, mode: ThemeMode) void` | Switches `ctx.theme`, `ctx.theme_mode`, and R8 glyph gamma (`0.78` Light / `1.08` Dark). |
 | `toggleThemeMode` | `fn (*Context) ThemeMode` | Toggles between `.dark` and `.light` and returns the new mode. |
+| `setLocale` | `fn (*Context, locale: []const u8) void` | Sets BCP-47 font locale (e.g. `"en"`, `"zh-CN"`, `"zh-TW"`, `"ja"`), updates CoreText/Fontconfig language fallback, clears the glyph atlas, invalidates text caches, and triggers a redraw. |
+| `locale` | `fn (*const Context) []const u8` | Returns the active locale tag set via `setLocale()`. |
 | `beginDisabled` | `fn (*Context, disabled: bool) void` | Opens a nested disabled scope (up to depth 16). Disabled widgets render dimmed and ignore interaction. |
 | `endDisabled` | `fn (*Context) void` | Closes the current `beginDisabled()` scope. |
 | `isDisabled` | `fn (*const Context) bool` | Returns `true` if inside an active disabled scope. |

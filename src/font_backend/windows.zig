@@ -25,4 +25,8 @@ pub fn rasterizeGlyph(
     return false;
 }
 
+pub fn setLocale(locale: []const u8) void {
+    _ = locale;
+}
+
 pub fn shutdown() void {}

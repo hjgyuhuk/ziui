@@ -25,6 +25,7 @@ typedef struct ZiuiMetrics {
 
 typedef struct CachedFace {
     char path[512];
+    int face_index;
     FT_Face face;
 } CachedFace;
 
@@ -33,16 +34,44 @@ static bool g_fc_inited = false;
 static CachedFace g_faces[ZIUI_FT_FACE_CACHE_CAP];
 static int32_t g_face_count = 0;
 static char g_default_font_path[512];
+static int g_default_font_index = 0;
 static bool g_default_font_resolved = false;
+static char g_locale[32];
+
+static void clear_face_cache(void) {
+    for (int32_t i = 0; i < g_face_count; ++i) {
+        if (g_faces[i].face) {
+            FT_Done_Face(g_faces[i].face);
+            g_faces[i].face = NULL;
+        }
+    }
+    g_face_count = 0;
+    g_default_font_index = 0;
+    g_default_font_resolved = false;
+}
+
+void ziui_freetype_set_locale(const char *locale) {
+    size_t j = 0;
+    if (locale) {
+        for (size_t i = 0; locale[i] != '\0' && j + 1 < sizeof(g_locale); ++i) {
+            char c = locale[i];
+            g_locale[j++] = (c == '_') ? '-' : c;
+        }
+    }
+    g_locale[j] = '\0';
+    clear_face_cache();
+}
 
 static bool ensure_ft(void) {
     if (g_ft) return true;
     return FT_Init_FreeType(&g_ft) == 0;
 }
 
-static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path, size_t out_cap) {
+static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path, size_t out_cap, int *out_index) {
+    if (out_index) *out_index = 0;
     if (codepoint == 0 && g_default_font_resolved) {
         snprintf(out_path, out_cap, "%s", g_default_font_path);
+        if (out_index) *out_index = g_default_font_index;
         return true;
     }
 
@@ -52,6 +81,9 @@ static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path,
     if (g_fc_inited) {
         FcPattern *pattern = FcNameParse((const FcChar8 *)"sans-serif");
         if (pattern) {
+            if (g_locale[0] != '\0') {
+                FcPatternAddString(pattern, FC_LANG, (const FcChar8 *)g_locale);
+            }
             if (codepoint != 0) {
                 FcCharSet *cs = FcCharSetCreate();
                 FcCharSetAddChar(cs, (FcChar32)codepoint);
@@ -65,9 +97,15 @@ static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path,
             if (match) {
                 FcChar8 *file = NULL;
                 if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
+                    int face_idx = 0;
+                    if (FcPatternGetInteger(match, FC_INDEX, 0, &face_idx) != FcResultMatch || face_idx < 0) {
+                        face_idx = 0;
+                    }
                     snprintf(out_path, out_cap, "%s", (const char *)file);
+                    if (out_index) *out_index = face_idx;
                     if (codepoint == 0) {
                         snprintf(g_default_font_path, sizeof(g_default_font_path), "%s", (const char *)file);
+                        g_default_font_index = face_idx;
                         g_default_font_resolved = true;
                     }
                     FcPatternDestroy(match);
@@ -91,8 +129,10 @@ static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path,
         if (f) {
             fclose(f);
             snprintf(out_path, out_cap, "%s", fallbacks[i]);
+            if (out_index) *out_index = 0;
             if (codepoint == 0) {
                 snprintf(g_default_font_path, sizeof(g_default_font_path), "%s", fallbacks[i]);
+                g_default_font_index = 0;
                 g_default_font_resolved = true;
             }
             return true;
@@ -101,39 +141,36 @@ static bool resolve_linux_font_for_codepoint(uint32_t codepoint, char *out_path,
     return false;
 }
 
-static FT_Face get_cached_face(const char *path) {
+static FT_Face get_cached_face(const char *path, int face_index) {
     if (!ensure_ft() || !path || path[0] == '\0') return NULL;
+    if (face_index < 0) face_index = 0;
     for (int32_t i = 0; i < g_face_count; ++i) {
-        if (strcmp(g_faces[i].path, path) == 0) {
+        if (g_faces[i].face_index == face_index && strcmp(g_faces[i].path, path) == 0) {
             return g_faces[i].face;
         }
     }
 
     FT_Face face = NULL;
-    if (FT_New_Face(g_ft, path, 0, &face) != 0) return NULL;
+    if (FT_New_Face(g_ft, path, (FT_Long)face_index, &face) != 0) return NULL;
 
     if (g_face_count < ZIUI_FT_FACE_CACHE_CAP) {
         snprintf(g_faces[g_face_count].path, sizeof(g_faces[g_face_count].path), "%s", path);
+        g_faces[g_face_count].face_index = face_index;
         g_faces[g_face_count].face = face;
         g_face_count++;
     } else {
         FT_Done_Face(g_faces[0].face);
         memmove(&g_faces[0], &g_faces[1], sizeof(CachedFace) * (ZIUI_FT_FACE_CACHE_CAP - 1));
         snprintf(g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].path, sizeof(g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].path), "%s", path);
+        g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].face_index = face_index;
         g_faces[ZIUI_FT_FACE_CACHE_CAP - 1].face = face;
     }
     return face;
 }
 
 void ziui_freetype_shutdown(void) {
-    for (int32_t i = 0; i < g_face_count; ++i) {
-        if (g_faces[i].face) {
-            FT_Done_Face(g_faces[i].face);
-            g_faces[i].face = NULL;
-        }
-    }
-    g_face_count = 0;
-    g_default_font_resolved = false;
+    clear_face_cache();
+    g_locale[0] = '\0';
     if (g_ft) {
         FT_Done_FreeType(g_ft);
         g_ft = NULL;
@@ -144,8 +181,9 @@ bool ziui_freetype_query_metrics(float font_size_px, ZiuiMetrics *out_metrics) {
     if (!out_metrics || font_size_px <= 0.0f) return false;
 
     char font_path[512];
-    if (!resolve_linux_font_for_codepoint(0, font_path, sizeof(font_path))) return false;
-    FT_Face face = get_cached_face(font_path);
+    int face_index = 0;
+    if (!resolve_linux_font_for_codepoint(0, font_path, sizeof(font_path), &face_index)) return false;
+    FT_Face face = get_cached_face(font_path, face_index);
     if (!face) return false;
 
     FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lroundf(font_size_px));
@@ -178,20 +216,21 @@ bool ziui_freetype_rasterize_glyph(
     memset(out_info, 0, sizeof(ZiuiGlyphBitmapInfo));
 
     char font_path[512];
+    int face_index = 0;
     FT_Face face = NULL;
 
     // Fast path: try default sans-serif face first (avoids Fontconfig query for ASCII/Latin)
-    if (resolve_linux_font_for_codepoint(0, font_path, sizeof(font_path))) {
-        FT_Face def_face = get_cached_face(font_path);
+    if (resolve_linux_font_for_codepoint(0, font_path, sizeof(font_path), &face_index)) {
+        FT_Face def_face = get_cached_face(font_path, face_index);
         if (def_face && FT_Get_Char_Index(def_face, (FT_ULong)codepoint) != 0) {
             face = def_face;
         }
     }
     if (!face) {
-        if (!resolve_linux_font_for_codepoint(codepoint, font_path, sizeof(font_path))) {
+        if (!resolve_linux_font_for_codepoint(codepoint, font_path, sizeof(font_path), &face_index)) {
             return false;
         }
-        face = get_cached_face(font_path);
+        face = get_cached_face(font_path, face_index);
         if (!face) return false;
     }
 

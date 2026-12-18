@@ -586,25 +586,28 @@ pub fn tooltip(ctx: *UiContext, text: []const u8) void {
 /// Built-in embedded diagnostics card showing FPS, frame time, framebuffer, node pool, draw batches, and font atlas telemetry.
 pub fn perfPanel(ctx: *UiContext, id: []const u8) void {
     const p = ctx.perfStats();
+    const s = ctx.strings;
     ctx.beginCard(id, .fit);
 
+    var lbl_buf: [96]u8 = undefined;
+
     var buf_fps: [32]u8 = undefined;
-    metricRow(ctx, "FPS / Frame", std.fmt.bufPrint(&buf_fps, "{d:.0} fps ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--");
+    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_fps", .{s.perf_fps_frame}) catch "FPS##perf_fps", std.fmt.bufPrint(&buf_fps, "{d:.0} fps ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--");
 
     var buf_res: [32]u8 = undefined;
-    metricRow(ctx, "Framebuffer", std.fmt.bufPrint(&buf_res, "{d}x{d} @{d:.1}x", .{ p.fb_w, p.fb_h, p.dpi_scale }) catch "--");
+    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_fb", .{s.perf_framebuffer}) catch "FB##perf_fb", std.fmt.bufPrint(&buf_res, "{d}x{d} @{d:.1}x", .{ p.fb_w, p.fb_h, p.dpi_scale }) catch "--");
 
     var buf_nodes: [32]u8 = undefined;
-    metricRow(ctx, "Nodes (Act/Free)", std.fmt.bufPrint(&buf_nodes, "{d} / {d}", .{ p.active_nodes, p.free_nodes }) catch "--");
+    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_nodes", .{s.perf_nodes}) catch "Nodes##perf_nodes", std.fmt.bufPrint(&buf_nodes, "{d} / {d}", .{ p.active_nodes, p.free_nodes }) catch "--");
 
     var buf_draw: [32]u8 = undefined;
-    metricRow(ctx, "Quads / Batches", std.fmt.bufPrint(&buf_draw, "{d} / {d}", .{ p.quads, p.batches }) catch "--");
+    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_draw", .{s.perf_quads_batches}) catch "Draw##perf_draw", std.fmt.bufPrint(&buf_draw, "{d} / {d}", .{ p.quads, p.batches }) catch "--");
 
     var buf_cache: [24]u8 = undefined;
-    metricRow(ctx, "Text Cache Hit", std.fmt.bufPrint(&buf_cache, "{d:.0}%", .{p.text_cache_hit_pct}) catch "--");
+    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_cache", .{s.perf_text_cache}) catch "Cache##perf_cache", std.fmt.bufPrint(&buf_cache, "{d:.0}%", .{p.text_cache_hit_pct}) catch "--");
 
     var buf_atlas: [32]u8 = undefined;
-    metricRow(ctx, "Atlas Glyphs", std.fmt.bufPrint(&buf_atlas, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--");
+    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_atlas", .{s.perf_atlas_glyphs}) catch "Atlas##perf_atlas", std.fmt.bufPrint(&buf_atlas, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--");
 
     ctx.endContainer();
 }
