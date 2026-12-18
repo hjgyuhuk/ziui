@@ -158,7 +158,7 @@ pub const ContainerOpts = struct {
 | `horizontalSplitter` | `fn (*Context, id: []const u8, top_height: *f32, min_h: f32, max_h: f32) bool` | Draggable 6px horizontal divider updating `top_height.*` within `[min_h, max_h]`. |
 | `spacer` | `fn (*Context, id: []const u8, size_y: SizeSpec) void` | Invisible vertical spacing block. |
 | `separator` | `fn (*Context, id: []const u8) void` | 1px horizontal divider line. |
-| `windowTitleBar` | `fn (*Context, id: []const u8, title: []const u8) bool` | Minimal 32px client-side title bar (drag-to-move + close button) rendered only when `ziui.window.usesClientSideDecoration()` is `true` (e.g. GNOME Wayland). |
+| `windowTitleBar` | `fn (*Context, id: []const u8, title: []const u8) bool` | Minimal 32px client-side title bar (drag-to-move, double-click to toggle maximize, close button) rendered only when `ziui.window.usesClientSideDecoration()` is `true` (e.g. GNOME Wayland). |
 
 ### Display, Tables, Overlays & Diagnostics
 

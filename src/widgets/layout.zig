@@ -367,7 +367,7 @@ pub fn windowTitleBar(ctx: *UiContext, id: []const u8, title: []const u8) bool {
         .draw_border = true,
     });
 
-    // Draggable title area (press initiates compositor move)
+    // Draggable title area (press initiates compositor move; double-click toggles maximize)
     const drag_idx = ctx.tree.acquireNode("__csd_drag", .{
         .kind = .label,
         .size_x = .{ .grow = 1.0 },
@@ -379,14 +379,22 @@ pub fn windowTitleBar(ctx: *UiContext, id: []const u8, title: []const u8) bool {
     ctx.tree.syncTextCache(drag_idx, title, .body, ctx, UiContext.measureStyleText);
     const drag_sig = ctx.interactWithNode(drag_idx, null);
     if (drag_sig.pressed and drag_idx != ui_tree.null_node) {
+        const key = ctx.tree.nodes[drag_idx].key;
         ctx.active_key = 0;
         ctx.input.mouse_down = false;
-        window.beginWindowMove();
+        if (ctx.last_click_key == key and (ctx.elapsed_time - ctx.last_click_time) <= 0.35) {
+            ctx.last_click_key = 0;
+            window.toggleMaximize();
+        } else {
+            ctx.last_click_key = key;
+            ctx.last_click_time = ctx.elapsed_time;
+            window.beginWindowMove();
+        }
     }
 
-    // Close button
+    // Borderless close button (no box/outline at rest; subtle hover highlight)
     const close_idx = ctx.tree.acquireNode("__csd_close", .{
-        .kind = .button,
+        .kind = .menu_bar_item,
         .size_x = .{ .pixels = 26.0 },
         .size_y = .{ .pixels = 24.0 },
         .text_style = .body,
