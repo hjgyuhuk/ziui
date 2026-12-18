@@ -77,13 +77,21 @@ pub fn select(ctx: *UiContext, label_with_salt: []const u8, items: []const []con
             } else {
                 ctx.open_popup_key = node.key;
                 ctx.popup_opened_this_frame = true;
+                ctx.popup_kb_idx = active_idx.*;
             }
         }
 
         const is_open = (ctx.open_popup_key == node.key);
-        node.spec.checked = is_open;
+        if (node.spec.disabled and is_open) {
+            ctx.open_popup_key = 0;
+            ctx.popup_rect = .{};
+            ctx.popup_kb_idx = null;
+            node.spec.checked = false;
+        } else {
+            node.spec.checked = is_open;
+        }
 
-        if (is_open and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+        if (!node.spec.disabled and is_open and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
             const count = @min(items.len, max_popup_items);
             const item_h: f32 = 26.0;
             const pad_v: f32 = 4.0;
@@ -104,20 +112,46 @@ pub fn select(ctx: *UiContext, label_with_salt: []const u8, items: []const []con
             };
             ctx.popup_rect = menu_rect;
 
-            var hovered_item: ?usize = null;
+            var mouse_hovered: ?usize = null;
             if (menu_rect.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
                 const rel_y = ctx.input.mouse_y - (menu_rect.y + pad_v);
                 if (rel_y >= 0.0) {
                     const row: usize = @intFromFloat(@floor(rel_y / item_h));
                     if (row < count) {
-                        hovered_item = row;
+                        mouse_hovered = row;
+                        if (@abs(ctx.input.mouseDeltaX()) > 0.5 or @abs(ctx.input.mouseDeltaY()) > 0.5) {
+                            ctx.popup_kb_idx = row;
+                        }
                     }
                 }
             }
 
-            // Click on popup item selects immediately and closes popup
+            // Keyboard Up / Down / Enter navigation inside open select popup
+            if (count > 0) {
+                var kb = ctx.popup_kb_idx orelse active_idx.*;
+                if (kb >= count) kb = count - 1;
+                if (ctx.input.down_pressed) {
+                    kb = (kb + 1) % count;
+                    ctx.popup_kb_idx = kb;
+                } else if (ctx.input.up_pressed) {
+                    kb = if (kb == 0) count - 1 else kb - 1;
+                    ctx.popup_kb_idx = kb;
+                }
+                if (!ctx.popup_opened_this_frame and ctx.input.enter_pressed) {
+                    if (active_idx.* != kb) {
+                        active_idx.* = kb;
+                        changed = true;
+                    }
+                    ctx.open_popup_key = 0;
+                    ctx.popup_rect = .{};
+                    ctx.popup_dismissed_this_frame = true;
+                    node.spec.checked = false;
+                }
+            }
+
+            // Click on popup item selects immediately; clicking outside cancels without committing kb highlight
             if (!ctx.popup_opened_this_frame and ctx.input.mouse_pressed) {
-                if (hovered_item) |picked| {
+                if (mouse_hovered) |picked| {
                     if (active_idx.* != picked) {
                         active_idx.* = picked;
                         changed = true;
@@ -148,7 +182,7 @@ pub fn select(ctx: *UiContext, label_with_salt: []const u8, items: []const []con
                 cmd.item_h = item_h;
                 cmd.item_count = count;
                 cmd.selected_idx = active_idx.*;
-                cmd.hovered_idx = hovered_item;
+                cmd.hovered_idx = mouse_hovered orelse ctx.popup_kb_idx;
                 for (0..count) |i| {
                     const s = items[i];
                     const n = input.clampToUtf8Boundary(s, max_item_bytes);
@@ -180,7 +214,7 @@ pub fn contextMenu(ctx: *UiContext, id: []const u8, items: []const MenuItem) ?us
     const inside_open_popup = ctx.isPointInsideOpenPopup(ctx.input.mouse_x, ctx.input.mouse_y);
     if (!modal_blocked and !inside_open_popup and ctx.input.right_mouse_pressed and target_idx != ui_tree.null_node) {
         const target = &ctx.tree.nodes[target_idx];
-        if (target.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+        if (!target.spec.disabled and target.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
             const visible = target.rect.intersect(ctx.currentHitClip());
             if (!visible.isEmpty() and visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
                 ctx.open_popup_key = menu_key;

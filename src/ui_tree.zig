@@ -76,6 +76,8 @@ pub const WidgetKind = enum {
     image_box,
     selectable_row,
     wrapped_text,
+    tree_node,
+    table_header_cell,
 };
 
 pub const Tone = enum {
@@ -118,6 +120,10 @@ pub const NodeSpec = struct {
     selected: bool = false,
     checked: bool = false,
     focused: bool = false,
+    disabled: bool = false,
+    has_children: bool = false,
+    indent_px: f32 = 0.0,
+    sort_dir: i8 = 0, // -1 = desc, 0 = none, 1 = asc
     tone: Tone = .neutral,
     fraction: f32 = 0.0,
 };
@@ -285,6 +291,7 @@ pub const UiTree = struct {
     last_acquired: NodeIdx = null_node,
     parent_stack: [max_parent_depth]NodeIdx = @splat(null_node),
     parent_depth: usize = 0,
+    disabled_depth: u16 = 0,
 
     stats: FrameStats = .{},
     prev_stats: FrameStats = .{},
@@ -296,6 +303,7 @@ pub const UiTree = struct {
     pub fn beginFrame(self: *UiTree, root_rect: Rect) void {
         self.frame_idx += 1;
         self.parent_depth = 0;
+        self.disabled_depth = 0;
         self.modal_root_idx = null_node;
         self.last_acquired = null_node;
         self.stats.text_cache_hits = 0;
@@ -351,7 +359,11 @@ pub const UiTree = struct {
         const parent_idx = self.currentParent();
         const parent_key: u64 = if (parent_idx != null_node) self.nodes[parent_idx].key else 0xCBF29CE484222325;
         const key = hashBytes(parent_key, label_with_salt);
-        const idx = self.acquireNodeWithKey(key, spec, true);
+        var final_spec = spec;
+        if (self.disabled_depth > 0) {
+            final_spec.disabled = true;
+        }
+        const idx = self.acquireNodeWithKey(key, final_spec, true);
         self.last_acquired = idx;
         return idx;
     }

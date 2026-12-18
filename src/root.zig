@@ -18,6 +18,9 @@ pub const ContainerOpts = style.ContainerOpts;
 pub const InputState = input.InputState;
 pub const VirtualListRange = widgets.layout.VirtualListRange;
 pub const RowResult = widgets.display.RowResult;
+pub const TreeNodeResult = widgets.display.TreeNodeResult;
+pub const TableColumn = widgets.display.TableColumn;
+pub const TableSort = widgets.display.TableSort;
 pub const MenuItem = widgets.select.MenuItem;
 
 pub const Rect = ui_tree.Rect;

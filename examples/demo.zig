@@ -24,6 +24,9 @@ const AppState = struct {
     // Widget showcase state
     title_buf: [48]u8 = undefined,
     title_len: usize = 0,
+    note_buf: [48]u8 = undefined,
+    note_len: usize = 0,
+    lock_form: bool = false,
     check_vsync: bool = true,
     check_aa: bool = true,
     check_debug: bool = false,
@@ -32,11 +35,16 @@ const AppState = struct {
     seg_mode: usize = 0,
     preset_idx: usize = 1,
 
-    // Virtual list, context menu & modal showcase state
+    // Virtual list, tree, table, splitter, context menu & modal showcase state
     list_selected: usize = 2,
     list_action_buf: [64]u8 = undefined,
     list_action_len: usize = 0,
     show_modal: bool = false,
+    tree_panel_h: f32 = 132.0,
+    tree_root_open: bool = true,
+    tree_src_open: bool = true,
+    tree_selected: usize = 1,
+    table_sort: ziui.TableSort = .{ .column = 0, .ascending = true },
 };
 
 var app_state: AppState = .{};
@@ -45,6 +53,9 @@ fn initDefaultTitle() void {
     const default_title = "ziui Showcase";
     @memcpy(app_state.title_buf[0..default_title.len], default_title);
     app_state.title_len = default_title.len;
+    const default_note = "Press Tab to cycle focus";
+    @memcpy(app_state.note_buf[0..default_note.len], default_note);
+    app_state.note_len = default_note.len;
     setListAction("Right-click or double-click a row");
 }
 
@@ -228,7 +239,9 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32, dt: f32, fb_w:
         if (ctx.button("Confirm##modal", true)) {
             app_state.show_modal = false;
             var act_buf: [64]u8 = undefined;
-            setListAction(ziui.formatLabel(&act_buf, "Confirmed item #{d}", .{app_state.list_selected + 1}, "Confirmed"));
+            const done_msg = ziui.formatLabel(&act_buf, "Confirmed item #{d}", .{app_state.list_selected + 1}, "Confirmed");
+            setListAction(done_msg);
+            ctx.showToast(done_msg, .success, 2.5);
         }
         ctx.endContainer();
         ctx.endModal();
@@ -298,8 +311,12 @@ fn buildSceneTab(ctx: *ziui.Context, dt: f32, fb_w: i32, fb_h: i32) void {
 }
 
 fn buildWidgetsTab(ctx: *ziui.Context) void {
-    ctx.section("TEXT INPUT");
+    ctx.section("TEXT INPUT (TAB TO CYCLE)");
     _ = ctx.textInput("Header Title", &app_state.title_buf, &app_state.title_len);
+    _ = ctx.toggle("Lock Controls (Disabled)", &app_state.lock_form);
+
+    ctx.beginDisabled(app_state.lock_form);
+    _ = ctx.textInput("Subtitle Note", &app_state.note_buf, &app_state.note_len);
 
     ctx.section("BADGES");
     ctx.beginRow("badge_row", .{ .size_y = .{ .pixels = 20.0 }, .gap = 6.0 });
@@ -328,31 +345,82 @@ fn buildWidgetsTab(ctx: *ziui.Context) void {
     const modes = [_][]const u8{ "Solid", "Wire", "Points" };
     _ = ctx.segmented("mode_seg", &modes, &app_state.seg_mode);
 
-    ctx.section("DROPDOWN SELECT");
+    ctx.section("DROPDOWN SELECT (UP/DOWN + ENTER)");
     const presets = [_][]const u8{ "1280 x 720 (HD)", "1920 x 1080 (FHD)", "2560 x 1440 (QHD)", "3840 x 2160 (4K)", "Custom" };
     _ = ctx.select("Resolution Preset", &presets, &app_state.preset_idx);
+    ctx.endDisabled();
+
+    if (ctx.button("Show Toast", false)) {
+        ctx.showToast("Saved settings snapshot", .accent, 2.5);
+    }
 }
 
 fn buildListTab(ctx: *ziui.Context) void {
-    ctx.section("VIRTUAL LIST (10,000 ITEMS)");
-    ctx.labelEllipsis("long_path", "/workspace/assets/textures/environment/skybox_hdr_4k_final_v2.png", .caption, true);
-
-    const range = ctx.beginVirtualList("vlist_demo", 10_000, 24.0, .{
+    // Upper pane: Tree hierarchy
+    ctx.section("TREE VIEW");
+    ctx.beginScrollArea("tree_scroll", .{
         .size_x = .{ .grow = 1.0 },
-        .size_y = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = app_state.tree_panel_h },
         .padding = 4.0,
-        .gap = 2.0,
+        .gap = 1.0,
         .draw_surface_bg = true,
         .draw_border = true,
     });
-    for (range.first..range.last) |row_idx| {
+    if (ctx.treeNode("ziui##t0", 0, &app_state.tree_root_open, app_state.tree_selected == 0).clicked) app_state.tree_selected = 0;
+    if (app_state.tree_root_open) {
+        if (ctx.treeNode("src##t1", 1, &app_state.tree_src_open, app_state.tree_selected == 1).clicked) app_state.tree_selected = 1;
+        if (app_state.tree_src_open) {
+            if (ctx.treeNode("ui_tree.zig##t2", 2, null, app_state.tree_selected == 2).clicked) app_state.tree_selected = 2;
+            if (ctx.treeNode("renderer2d.zig##t3", 2, null, app_state.tree_selected == 3).clicked) app_state.tree_selected = 3;
+            if (ctx.treeNode("font_atlas.zig##t4", 2, null, app_state.tree_selected == 4).clicked) app_state.tree_selected = 4;
+        }
+        if (ctx.treeNode("build.zig##t5", 1, null, app_state.tree_selected == 5).clicked) app_state.tree_selected = 5;
+    }
+    ctx.endScrollArea();
+
+    _ = ctx.horizontalSplitter("list_hsplit", &app_state.tree_panel_h, 72.0, 260.0);
+
+    // Lower pane: Sortable virtualized table (10,000 rows) + Up/Down nav + context menu
+    ctx.section("VIRTUAL TABLE (10,000 ROWS, UP/DOWN)");
+    const total_rows: usize = 10_000;
+    const desc = (app_state.table_sort.column != null and !app_state.table_sort.ascending);
+    var vis_selected = if (desc) (total_rows - 1 - @min(app_state.list_selected, total_rows - 1)) else @min(app_state.list_selected, total_rows - 1);
+    if (ctx.handleListNav(&vis_selected, total_rows)) {
+        app_state.list_selected = if (desc) (total_rows - 1 - vis_selected) else vis_selected;
+    }
+
+    const cols = [_]ziui.TableColumn{
+        .{ .label = "ID", .width = .{ .pixels = 56.0 } },
+        .{ .label = "Entry", .width = .{ .grow = 1.0 } },
+        .{ .label = "Size", .width = .{ .pixels = 58.0 } },
+    };
+    if (ctx.tableHeader("vtable_hdr", &cols, &app_state.table_sort, ziui.ui_tree.scrollbar_gutter + 4.0)) {
+        ctx.showToast("Updated table sort order", .neutral, 2.0);
+    }
+
+    const range = ctx.beginVirtualList("vlist_demo", total_rows, 24.0, .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .grow = 1.0 },
+        .padding = 2.0,
+        .gap = 1.0,
+        .draw_surface_bg = true,
+        .draw_border = true,
+    });
+    for (range.first..range.last) |vis_idx| {
+        const logical_idx = if (desc) (total_rows - 1 - vis_idx) else vis_idx;
         var id_buf: [24]u8 = undefined;
-        var label_buf: [64]u8 = undefined;
-        const row_id = ziui.formatLabel(&id_buf, "row##{d}", .{row_idx}, "row");
-        const row_text = ziui.formatLabel(&label_buf, "#{d:0>5}  log_entry_subsystem_frame_event.zig", .{row_idx + 1}, "item");
-        const res = ctx.selectableRow(row_id, row_text, app_state.list_selected == row_idx);
+        var col0_buf: [16]u8 = undefined;
+        var col1_buf: [48]u8 = undefined;
+        var col2_buf: [16]u8 = undefined;
+        const row_id = ziui.formatLabel(&id_buf, "row##{d}", .{vis_idx}, "row");
+        const cells = [_][]const u8{
+            ziui.formatLabel(&col0_buf, "#{d:0>5}", .{logical_idx + 1}, "#0"),
+            ziui.formatLabel(&col1_buf, "frame_event_{d}.zig", .{logical_idx + 1}, "entry"),
+            ziui.formatLabel(&col2_buf, "{d} KB", .{((logical_idx * 37) % 512) + 4}, "4 KB"),
+        };
+        const res = ctx.tableRow(row_id, &cols, &cells, app_state.list_selected == logical_idx);
         if (res.clicked or res.right_clicked) {
-            app_state.list_selected = row_idx;
+            app_state.list_selected = logical_idx;
         }
         if (res.double_clicked) {
             app_state.show_modal = true;
@@ -370,18 +438,22 @@ fn buildListTab(ctx: *ziui.Context) void {
     if (ctx.contextMenu("vlist_ctx_menu", &menu_items)) |picked| {
         var act_buf: [64]u8 = undefined;
         switch (picked) {
-            0 => setListAction(ziui.formatLabel(&act_buf, "Inspected #{d}", .{app_state.list_selected + 1}, "Inspected")),
-            1 => setListAction(ziui.formatLabel(&act_buf, "Copied #{d}", .{app_state.list_selected + 1}, "Copied")),
+            0 => {
+                const m = ziui.formatLabel(&act_buf, "Inspected #{d}", .{app_state.list_selected + 1}, "Inspected");
+                setListAction(m);
+                ctx.showToast(m, .accent, 2.2);
+            },
+            1 => {
+                const m = ziui.formatLabel(&act_buf, "Copied #{d}", .{app_state.list_selected + 1}, "Copied");
+                setListAction(m);
+                ctx.showToast(m, .success, 2.2);
+            },
             4 => app_state.show_modal = true,
             else => {},
         }
     }
 
-    ctx.textWrapped("list_status", app_state.list_action_buf[0..app_state.list_action_len], .caption, true);
-
-    if (ctx.button("Open Modal Dialog", false)) {
-        app_state.show_modal = true;
-    }
+    ctx.labelEllipsis("list_status", app_state.list_action_buf[0..app_state.list_action_len], .caption, true);
 }
 
 fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {

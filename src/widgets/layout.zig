@@ -85,6 +85,7 @@ pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) voi
         const visible = clip_rect.intersect(ctx.currentHitClip());
         const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
         const hovered = can_hit and
+            !node.spec.disabled and
             !modal_blocked and
             ctx.open_popup_key == 0 and
             !visible.isEmpty() and
@@ -301,6 +302,30 @@ pub fn verticalSplitter(ctx: *UiContext, id: []const u8, left_width: *f32, min_w
             const next = std.math.clamp(ctx.input.mouse_x - node.scroll_x, min_w, max_w);
             if (@abs(next - left_width.*) > 0.01) {
                 left_width.* = next;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Draggable 6px-tall horizontal splitter that resizes `top_height` within `[min_h, max_h]`.
+pub fn horizontalSplitter(ctx: *UiContext, id: []const u8, top_height: *f32, min_h: f32, max_h: f32) bool {
+    const idx = ctx.tree.acquireNode(id, .{
+        .kind = .splitter,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 6.0 },
+    });
+    const sig = ctx.interactWithNode(idx, null);
+    if (idx != ui_tree.null_node) {
+        var node = &ctx.tree.nodes[idx];
+        if (sig.pressed) {
+            node.scroll_y = ctx.input.mouse_y - top_height.*;
+        }
+        if (sig.dragging) {
+            const next = std.math.clamp(ctx.input.mouse_y - node.scroll_y, min_h, max_h);
+            if (@abs(next - top_height.*) > 0.01) {
+                top_height.* = next;
                 return true;
             }
         }

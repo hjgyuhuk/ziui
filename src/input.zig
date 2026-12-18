@@ -29,6 +29,9 @@ pub const InputState = struct {
     escape_pressed: bool = false,
     left_pressed: bool = false,
     right_pressed: bool = false,
+    up_pressed: bool = false,
+    down_pressed: bool = false,
+    tab_pressed: bool = false,
     home_pressed: bool = false,
     end_pressed: bool = false,
     select_all_pressed: bool = false,
@@ -89,6 +92,9 @@ pub const InputState = struct {
         if (polled.escape) self.escape_pressed = true;
         if (polled.left) self.left_pressed = true;
         if (polled.right) self.right_pressed = true;
+        if (polled.up) self.up_pressed = true;
+        if (polled.down) self.down_pressed = true;
+        if (polled.tab) self.tab_pressed = true;
         if (polled.home) self.home_pressed = true;
         if (polled.end) self.end_pressed = true;
         if (polled.select_all) self.select_all_pressed = true;
@@ -161,6 +167,9 @@ pub const InputState = struct {
                         .ESCAPE => self.escape_pressed = true,
                         .LEFT => self.left_pressed = true,
                         .RIGHT => self.right_pressed = true,
+                        .UP => self.up_pressed = true,
+                        .DOWN => self.down_pressed = true,
+                        .TAB => self.tab_pressed = true,
                         .HOME => self.home_pressed = true,
                         .END => self.end_pressed = true,
                         else => {},
@@ -187,6 +196,9 @@ pub const InputState = struct {
         self.escape_pressed = false;
         self.left_pressed = false;
         self.right_pressed = false;
+        self.up_pressed = false;
+        self.down_pressed = false;
+        self.tab_pressed = false;
         self.home_pressed = false;
         self.end_pressed = false;
         self.select_all_pressed = false;

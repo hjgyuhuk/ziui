@@ -85,7 +85,20 @@ pub fn textInput(ctx: *UiContext, label_with_salt: []const u8, buf: []u8, len: *
         }
 
         const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
-        is_focused = !modal_blocked and (ctx.focused_key == node.key);
+        if (node.spec.disabled and ctx.focused_key == node.key) {
+            ctx.focused_key = 0;
+        }
+        if (!node.spec.disabled and !modal_blocked) {
+            ctx.registerFocusable(node.key);
+        }
+        if (ctx.tab_focused_key == node.key) {
+            // Newly focused via Tab / Shift+Tab: select entire text for quick replacement
+            anchor = 0;
+            cursor = len.*;
+            ctx.blink_time = 0.0;
+            ctx.tab_focused_key = 0;
+        }
+        is_focused = !node.spec.disabled and !modal_blocked and (ctx.focused_key == node.key);
         if (is_focused) {
             if (ctx.input.enter_pressed or ctx.input.escape_pressed) {
                 ctx.focused_key = 0;

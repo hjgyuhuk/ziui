@@ -29,6 +29,9 @@ static size_t clamp_utf8_len(const char *utf8, size_t len, size_t max_len) {
     bool pending_escape;
     bool pending_left;
     bool pending_right;
+    bool pending_up;
+    bool pending_down;
+    bool pending_tab;
     bool pending_home;
     bool pending_end;
     bool pending_select_all;
@@ -201,6 +204,15 @@ static size_t clamp_utf8_len(const char *utf8, size_t len, size_t max_len) {
         self->pending_left = true;
     } else if (selector == @selector(moveRight:) || selector == @selector(moveForward:)) {
         self->pending_right = true;
+    } else if (selector == @selector(moveUp:)) {
+        self->pending_up = true;
+    } else if (selector == @selector(moveDown:)) {
+        self->pending_down = true;
+    } else if (selector == @selector(insertTab:)) {
+        self->pending_tab = true;
+    } else if (selector == @selector(insertBacktab:)) {
+        self->pending_tab = true;
+        self->pending_shift = true;
     } else if (selector == @selector(moveLeftAndModifySelection:) || selector == @selector(moveBackwardAndModifySelection:)) {
         self->pending_left = true;
         self->pending_shift = true;
@@ -291,6 +303,9 @@ void ziui_macos_ime_poll(
     bool *out_escape,
     bool *out_left,
     bool *out_right,
+    bool *out_up,
+    bool *out_down,
+    bool *out_tab,
     bool *out_home,
     bool *out_end,
     bool *out_select_all,
@@ -308,6 +323,9 @@ void ziui_macos_ime_poll(
     *out_escape = false;
     *out_left = false;
     *out_right = false;
+    *out_up = false;
+    *out_down = false;
+    *out_tab = false;
     *out_home = false;
     *out_end = false;
     *out_select_all = false;
@@ -340,6 +358,9 @@ void ziui_macos_ime_poll(
     *out_escape = g_ime_view->pending_escape;
     *out_left = g_ime_view->pending_left;
     *out_right = g_ime_view->pending_right;
+    *out_up = g_ime_view->pending_up;
+    *out_down = g_ime_view->pending_down;
+    *out_tab = g_ime_view->pending_tab;
     *out_home = g_ime_view->pending_home;
     *out_end = g_ime_view->pending_end;
     *out_select_all = g_ime_view->pending_select_all;
@@ -353,6 +374,9 @@ void ziui_macos_ime_poll(
     g_ime_view->pending_escape = false;
     g_ime_view->pending_left = false;
     g_ime_view->pending_right = false;
+    g_ime_view->pending_up = false;
+    g_ime_view->pending_down = false;
+    g_ime_view->pending_tab = false;
     g_ime_view->pending_home = false;
     g_ime_view->pending_end = false;
     g_ime_view->pending_select_all = false;
@@ -372,6 +396,9 @@ bool ziui_macos_ime_has_pending(void) {
            g_ime_view->pending_escape ||
            g_ime_view->pending_left ||
            g_ime_view->pending_right ||
+           g_ime_view->pending_up ||
+           g_ime_view->pending_down ||
+           g_ime_view->pending_tab ||
            g_ime_view->pending_home ||
            g_ime_view->pending_end ||
            g_ime_view->pending_select_all ||

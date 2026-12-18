@@ -63,6 +63,12 @@ pub const UiContext = struct {
     active_key: u64 = 0,
     hot_key: u64 = 0,
     focused_key: u64 = 0,
+    tab_focused_key: u64 = 0,
+    first_focusable_key: u64 = 0,
+    last_focusable_key: u64 = 0,
+    prev_focusable_key: u64 = 0,
+    next_focusable_key: u64 = 0,
+    prev_seen_focusable: u64 = 0,
     last_click_key: u64 = 0,
     last_click_time: f32 = -10.0,
     focus_claimed_this_frame: bool = false,
@@ -70,6 +76,10 @@ pub const UiContext = struct {
     ime_caret_x: f32 = 0.0,
     ime_caret_y: f32 = 0.0,
     ime_caret_h: f32 = 20.0,
+
+    // Disabled scope stack (paired with beginDisabled / endDisabled)
+    disabled_stack: [16]bool = @splat(false),
+    disabled_stack_depth: usize = 0,
 
     // Hit-test clip stack (paired with beginScrollArea / endScrollArea / beginModal)
     clip_stack: [16]Rect = @splat(.{}),
@@ -87,10 +97,12 @@ pub const UiContext = struct {
     popup_rect: Rect = .{},
     popup_anchor_x: f32 = 0.0,
     popup_anchor_y: f32 = 0.0,
+    popup_kb_idx: ?usize = null,
     popup_opened_this_frame: bool = false,
     popup_dismissed_this_frame: bool = false,
     popup_menu: widgets.select.PopupMenuCmd = .{},
     tooltip_cmd: widgets.display.TooltipCmd = .{},
+    toasts: widgets.display.ToastQueue = .{},
 
     overlays: [8]OverlayTextCmd = @splat(.{}),
     overlay_count: usize = 0,
@@ -136,7 +148,14 @@ pub const UiContext = struct {
         self.dt = dt;
         self.elapsed_time += dt;
         self.blink_time += dt;
+        self.toasts.tick(dt);
         self.hot_key = 0;
+        self.first_focusable_key = 0;
+        self.last_focusable_key = 0;
+        self.prev_focusable_key = 0;
+        self.next_focusable_key = 0;
+        self.prev_seen_focusable = 0;
+        self.disabled_stack_depth = 0;
         self.focus_claimed_this_frame = false;
         self.ime_caret_valid = false;
         self.modal_active_prev_frame = self.modal_active_this_frame;
@@ -162,6 +181,21 @@ pub const UiContext = struct {
     pub fn endFrame(self: *UiContext) void {
         if (self.input.mouse_pressed and !self.focus_claimed_this_frame) {
             self.focused_key = 0;
+        }
+
+        // Tab / Shift+Tab focus cycling across active text inputs (skipped while IME is composing)
+        if (self.input.tab_pressed and self.input.preedit_len == 0 and self.open_popup_key == 0 and self.first_focusable_key != 0) {
+            const next_key = if (self.input.shift_down)
+                (if (self.prev_focusable_key != 0) self.prev_focusable_key else self.last_focusable_key)
+            else
+                (if (self.next_focusable_key != 0) self.next_focusable_key else self.first_focusable_key);
+            if (next_key != 0) {
+                self.focused_key = next_key;
+                self.tab_focused_key = next_key;
+                self.blink_time = 0.0;
+            }
+        } else if (self.tab_focused_key != 0 and self.tab_focused_key != self.focused_key) {
+            self.tab_focused_key = 0;
         }
 
         platform.setImeActive(
@@ -207,10 +241,14 @@ pub const UiContext = struct {
             if (self.open_popup_key != 0 and !self.popup_opened_this_frame) {
                 self.open_popup_key = 0;
                 self.popup_rect = .{};
+                self.popup_kb_idx = null;
             }
             if (self.tooltip_cmd.active) {
                 ui_render.renderTooltip(&self.tooltip_cmd, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
             }
+        }
+        if (self.toasts.hasActive()) {
+            ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
         }
 
         self.renderer.upload(&self.font_atlas);
@@ -283,9 +321,73 @@ pub const UiContext = struct {
         return platform.hasPendingImeActivity();
     }
 
-    /// Returns true if an atlas reset occurred mid-frame and demand-driven hosts should redraw one more frame.
+    /// Returns true if an atlas reset occurred mid-frame, toasts are animating, or Tab focus needs next-frame paint.
     pub fn needsRedraw(self: *const UiContext) bool {
-        return self.font_atlas.was_reset_this_frame;
+        return self.font_atlas.was_reset_this_frame or self.toasts.hasActive() or self.tab_focused_key != 0;
+    }
+
+    pub fn beginDisabled(self: *UiContext, disabled: bool) void {
+        if (self.disabled_stack_depth < self.disabled_stack.len) {
+            self.disabled_stack[self.disabled_stack_depth] = disabled;
+            self.disabled_stack_depth += 1;
+            if (disabled) {
+                self.tree.disabled_depth += 1;
+            }
+        }
+    }
+
+    pub fn endDisabled(self: *UiContext) void {
+        if (self.disabled_stack_depth > 0) {
+            self.disabled_stack_depth -= 1;
+            if (self.disabled_stack[self.disabled_stack_depth] and self.tree.disabled_depth > 0) {
+                self.tree.disabled_depth -= 1;
+            }
+        }
+    }
+
+    pub fn isDisabled(self: *const UiContext) bool {
+        return self.tree.disabled_depth > 0;
+    }
+
+    pub fn registerFocusable(self: *UiContext, key: u64) void {
+        if (key == 0) return;
+        if (self.first_focusable_key == 0) {
+            self.first_focusable_key = key;
+        }
+        if (key == self.focused_key) {
+            self.prev_focusable_key = self.prev_seen_focusable;
+        }
+        if (self.focused_key != 0 and self.prev_seen_focusable == self.focused_key) {
+            self.next_focusable_key = key;
+        }
+        self.prev_seen_focusable = key;
+        self.last_focusable_key = key;
+    }
+
+    /// Keyboard Up/Down navigation helper for lists and tables.
+    /// Returns `true` when `selected_idx.*` changed.
+    pub fn handleListNav(self: *const UiContext, selected_idx: *usize, total_count: usize) bool {
+        if (total_count == 0 or self.focused_key != 0 or self.open_popup_key != 0 or self.popup_dismissed_this_frame) {
+            return false;
+        }
+        if ((self.modal_active_prev_frame or self.modal_active_this_frame) and !self.in_modal) {
+            return false;
+        }
+        const cur = @min(selected_idx.*, total_count - 1);
+        if (self.input.up_pressed and cur > 0) {
+            selected_idx.* = cur - 1;
+            return true;
+        }
+        if (self.input.down_pressed and cur + 1 < total_count) {
+            selected_idx.* = cur + 1;
+            return true;
+        }
+        return false;
+    }
+
+    /// Queues a bottom-right auto-dismissing toast notification.
+    pub fn showToast(self: *UiContext, text: []const u8, tone: Tone, duration_sec: f32) void {
+        self.toasts.push(text, tone, duration_sec);
     }
 
     pub fn stats(self: *const UiContext) FrameStats {
@@ -317,6 +419,12 @@ pub const UiContext = struct {
     pub fn interactWithNode(self: *UiContext, idx: ui_tree.NodeIdx, custom_hit: ?Rect) Signal {
         if (idx == ui_tree.null_node) return .{};
         var node = &self.tree.nodes[idx];
+        if (node.spec.disabled) {
+            if (self.active_key == node.key) self.active_key = 0;
+            node.hover_t = 0.0;
+            node.active_t = 0.0;
+            return .{};
+        }
 
         const can_hit = node.hasLayoutFromPrevFrame(self.tree.frame_idx);
         const raw_hit = custom_hit orelse node.rect;
@@ -391,6 +499,9 @@ pub const UiContext = struct {
     pub fn verticalSplitter(self: *UiContext, id: []const u8, left_width: *f32, min_w: f32, max_w: f32) bool {
         return widgets.layout.verticalSplitter(self, id, left_width, min_w, max_w);
     }
+    pub fn horizontalSplitter(self: *UiContext, id: []const u8, top_height: *f32, min_h: f32, max_h: f32) bool {
+        return widgets.layout.horizontalSplitter(self, id, top_height, min_h, max_h);
+    }
     pub fn spacer(self: *UiContext, id: []const u8, size_y: SizeSpec) void {
         widgets.layout.spacer(self, id, size_y);
     }
@@ -409,6 +520,15 @@ pub const UiContext = struct {
     }
     pub fn selectableRow(self: *UiContext, id_with_salt: []const u8, text: []const u8, selected: bool) widgets.display.RowResult {
         return widgets.display.selectableRow(self, id_with_salt, text, selected);
+    }
+    pub fn treeNode(self: *UiContext, label_with_salt: []const u8, depth: u16, expanded: ?*bool, selected: bool) widgets.display.TreeNodeResult {
+        return widgets.display.treeNode(self, label_with_salt, depth, expanded, selected);
+    }
+    pub fn tableHeader(self: *UiContext, id: []const u8, cols: []const widgets.display.TableColumn, sort: ?*widgets.display.TableSort, right_gutter: f32) bool {
+        return widgets.display.tableHeader(self, id, cols, sort, right_gutter);
+    }
+    pub fn tableRow(self: *UiContext, id: []const u8, cols: []const widgets.display.TableColumn, cells: []const []const u8, selected: bool) widgets.display.RowResult {
+        return widgets.display.tableRow(self, id, cols, cells, selected);
     }
     pub fn section(self: *UiContext, title: []const u8) void {
         widgets.display.section(self, title);

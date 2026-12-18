@@ -18,6 +18,88 @@ pub const RowResult = struct {
     right_clicked: bool = false,
 };
 
+pub const TreeNodeResult = struct {
+    clicked: bool = false,
+    toggled: bool = false,
+    double_clicked: bool = false,
+    right_clicked: bool = false,
+};
+
+pub const TableColumn = struct {
+    label: []const u8,
+    width: SizeSpec,
+};
+
+pub const TableSort = struct {
+    column: ?usize = null,
+    ascending: bool = true,
+};
+
+pub const max_toasts: usize = 3;
+
+pub const ToastItem = struct {
+    active: bool = false,
+    tone: Tone = .neutral,
+    remaining: f32 = 0.0,
+    duration: f32 = 2.5,
+    len: u8 = 0,
+    buf: [96]u8 = undefined,
+
+    pub fn slice(self: *const ToastItem) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+pub const ToastQueue = struct {
+    items: [max_toasts]ToastItem = @splat(.{}),
+    count: usize = 0,
+
+    pub fn push(self: *ToastQueue, text: []const u8, tone: Tone, duration_sec: f32) void {
+        if (text.len == 0) return;
+        const n = input.clampToUtf8Boundary(text, 96);
+        if (n == 0) return;
+        const dur = std.math.clamp(duration_sec, 0.5, 15.0);
+
+        if (self.count >= max_toasts) {
+            // Shift left to evict oldest toast and preserve strict chronological order
+            for (0..max_toasts - 1) |i| {
+                self.items[i] = self.items[i + 1];
+            }
+            self.count = max_toasts - 1;
+        }
+
+        var slot = &self.items[self.count];
+        @memcpy(slot.buf[0..n], text[0..n]);
+        slot.len = @intCast(n);
+        slot.tone = tone;
+        slot.duration = dur;
+        slot.remaining = dur;
+        slot.active = true;
+        self.count += 1;
+    }
+
+    pub fn tick(self: *ToastQueue, dt: f32) void {
+        var write_idx: usize = 0;
+        for (0..self.count) |i| {
+            var it = self.items[i];
+            if (!it.active) continue;
+            it.remaining -= dt;
+            if (it.remaining > 0.0) {
+                self.items[write_idx] = it;
+                write_idx += 1;
+            }
+        }
+        for (write_idx..self.count) |i| {
+            self.items[i] = .{};
+        }
+        self.count = write_idx;
+    }
+
+    pub fn hasActive(self: *const ToastQueue) bool {
+        return self.count > 0;
+    }
+};
+
 pub const TooltipCmd = struct {
     active: bool = false,
     anchor_x: f32 = 0.0,
@@ -130,13 +212,201 @@ pub fn selectableRow(ctx: *UiContext, id_with_salt: []const u8, text: []const u8
             const node = &ctx.tree.nodes[idx];
             const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
             const inside_open_popup = ctx.isPointInsideOpenPopup(ctx.input.mouse_x, ctx.input.mouse_y);
-            if (!modal_blocked and !inside_open_popup and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+            if (!node.spec.disabled and !modal_blocked and !inside_open_popup and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
                 const visible = node.rect.intersect(ctx.currentHitClip());
                 if (!visible.isEmpty() and visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
                     res.right_clicked = true;
                 }
             }
         }
+    }
+    return res;
+}
+
+/// Hierarchical tree row with depth indentation, optional disclosure arrow (`expanded != null`), selection, double-click, and right-click.
+pub fn treeNode(
+    ctx: *UiContext,
+    label_with_salt: []const u8,
+    depth: u16,
+    expanded: ?*bool,
+    selected: bool,
+) TreeNodeResult {
+    const has_children = (expanded != null);
+    const is_expanded = if (expanded) |e| e.* else false;
+    const indent = @as(f32, @floatFromInt(depth)) * 14.0;
+    const idx = ctx.tree.acquireNode(label_with_salt, .{
+        .kind = .tree_node,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 24.0 },
+        .text_style = .body,
+        .selected = selected,
+        .checked = is_expanded,
+        .has_children = has_children,
+        .indent_px = indent,
+    });
+    ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
+    const sig = ctx.interactWithNode(idx, null);
+
+    var res: TreeNodeResult = .{};
+    if (idx != ui_tree.null_node) {
+        const node = &ctx.tree.nodes[idx];
+        const key = node.key;
+        if (sig.clicked) {
+            const arrow_max_x = node.rect.x + indent + 20.0;
+            if (expanded) |exp_ptr| {
+                if (ctx.input.mouse_x <= arrow_max_x) {
+                    exp_ptr.* = !exp_ptr.*;
+                    node.spec.checked = exp_ptr.*;
+                    res.toggled = true;
+                } else {
+                    res.clicked = true;
+                    if (ctx.last_click_key == key and (ctx.elapsed_time - ctx.last_click_time) <= 0.35) {
+                        res.double_clicked = true;
+                        ctx.last_click_key = 0;
+                        exp_ptr.* = !exp_ptr.*;
+                        node.spec.checked = exp_ptr.*;
+                        res.toggled = true;
+                    } else {
+                        ctx.last_click_key = key;
+                        ctx.last_click_time = ctx.elapsed_time;
+                    }
+                }
+            } else {
+                res.clicked = true;
+                if (ctx.last_click_key == key and (ctx.elapsed_time - ctx.last_click_time) <= 0.35) {
+                    res.double_clicked = true;
+                    ctx.last_click_key = 0;
+                } else {
+                    ctx.last_click_key = key;
+                    ctx.last_click_time = ctx.elapsed_time;
+                }
+            }
+        }
+        if (ctx.input.right_mouse_pressed) {
+            const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
+            const inside_open_popup = ctx.isPointInsideOpenPopup(ctx.input.mouse_x, ctx.input.mouse_y);
+            if (!node.spec.disabled and !modal_blocked and !inside_open_popup and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+                const visible = node.rect.intersect(ctx.currentHitClip());
+                if (!visible.isEmpty() and visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
+                    res.right_clicked = true;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+/// Sortable table header aligned by `cols` (supports `.pixels` and `.grow` widths).
+/// Pass `right_gutter > 0` (e.g. `ui_tree.scrollbar_gutter + list_padding`) to align with a scrollable body.
+pub fn tableHeader(ctx: *UiContext, id: []const u8, cols: []const TableColumn, sort: ?*TableSort, right_gutter: f32) bool {
+    var changed = false;
+    ctx.beginRow(id, .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 26.0 },
+        .gap = 0.0,
+        .draw_surface_bg = true,
+        .draw_border = true,
+    });
+    for (cols, 0..) |col, i| {
+        var cid_buf: [32]u8 = undefined;
+        const cid = std.fmt.bufPrint(&cid_buf, "th##{d}", .{i}) catch "th";
+        const dir: i8 = if (sort) |s|
+            (if (s.column != null and s.column.? == i) (if (s.ascending) @as(i8, 1) else @as(i8, -1)) else 0)
+        else
+            0;
+        const idx = ctx.tree.acquireNode(cid, .{
+            .kind = .table_header_cell,
+            .size_x = col.width,
+            .size_y = .{ .pixels = 26.0 },
+            .text_style = .caption,
+            .sort_dir = dir,
+            .draw_right_border = (i + 1 < cols.len),
+        });
+        ctx.tree.syncTextCache(idx, col.label, .caption, ctx, UiContext.measureStyleText);
+        if (sort) |s| {
+            if (ctx.interactWithNode(idx, null).clicked) {
+                if (s.column != null and s.column.? == i) {
+                    s.ascending = !s.ascending;
+                } else {
+                    s.column = i;
+                    s.ascending = true;
+                }
+                changed = true;
+            }
+        }
+    }
+    if (right_gutter > 0.0) {
+        _ = ctx.tree.acquireNode("__th_gutter", .{
+            .kind = .container,
+            .size_x = .{ .pixels = right_gutter },
+            .size_y = .{ .pixels = 26.0 },
+        });
+    }
+    ctx.endContainer();
+    return changed;
+}
+
+/// Table data row aligned to the same `cols` spec as `tableHeader`.
+/// Works cleanly inside `beginVirtualList` for 10,000+ row tables.
+pub fn tableRow(
+    ctx: *UiContext,
+    id: []const u8,
+    cols: []const TableColumn,
+    cells: []const []const u8,
+    selected: bool,
+) RowResult {
+    const idx = ctx.tree.acquireNode(id, .{
+        .kind = .selectable_row,
+        .axis = .horizontal,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 24.0 },
+        .text_style = .body,
+        .selected = selected,
+    });
+    const sig = ctx.interactWithNode(idx, null);
+
+    var res: RowResult = .{};
+    if (idx != ui_tree.null_node) {
+        const node = &ctx.tree.nodes[idx];
+        const key = node.key;
+        if (sig.clicked) {
+            res.clicked = true;
+            if (ctx.last_click_key == key and (ctx.elapsed_time - ctx.last_click_time) <= 0.35) {
+                res.double_clicked = true;
+                ctx.last_click_key = 0;
+            } else {
+                ctx.last_click_key = key;
+                ctx.last_click_time = ctx.elapsed_time;
+            }
+        }
+        if (ctx.input.right_mouse_pressed) {
+            const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;
+            const inside_open_popup = ctx.isPointInsideOpenPopup(ctx.input.mouse_x, ctx.input.mouse_y);
+            if (!node.spec.disabled and !modal_blocked and !inside_open_popup and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+                const visible = node.rect.intersect(ctx.currentHitClip());
+                if (!visible.isEmpty() and visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
+                    res.right_clicked = true;
+                }
+            }
+        }
+
+        ctx.tree.pushParent(idx);
+        for (cols, 0..) |col, i| {
+            var cid_buf: [24]u8 = undefined;
+            const cid = std.fmt.bufPrint(&cid_buf, "td##{d}", .{i}) catch "td";
+            const cell_text: []const u8 = if (i < cells.len) cells[i] else "";
+            const cidx = ctx.tree.acquireNode(cid, .{
+                .kind = .label,
+                .size_x = col.width,
+                .size_y = .{ .pixels = 24.0 },
+                .padding = 6.0,
+                .text_style = .body,
+                .selected = selected,
+                .ellipsis = true,
+            });
+            ctx.tree.syncTextCache(cidx, cell_text, .body, ctx, UiContext.measureStyleText);
+        }
+        ctx.tree.popParent();
     }
     return res;
 }
