@@ -589,6 +589,7 @@ pub const Renderer2D = struct {
         const inv_dpi = 1.0 / atlas.dpi_scale;
         var cursor_x = x;
         const baseline_y = top_y + atlas.ascentLogical(slot);
+        const baseline_px = @round(baseline_y * atlas.dpi_scale);
         const rgba = packRgba(r, g, b, a);
 
         var i: usize = 0;
@@ -607,7 +608,7 @@ pub const Renderer2D = struct {
             const glyph = atlas.ensureGlyph(slot, cp) orelse continue;
             if (glyph.width_px > 0.0 and glyph.height_px > 0.0) {
                 const x0 = @round((cursor_x + glyph.bearing_x_px * inv_dpi) * atlas.dpi_scale) * inv_dpi;
-                const y0 = @round((baseline_y - glyph.bearing_y_px * inv_dpi) * atlas.dpi_scale) * inv_dpi;
+                const y0 = (baseline_px - @round(glyph.bearing_y_px)) * inv_dpi;
                 const x1 = x0 + glyph.width_px * inv_dpi;
                 const y1 = y0 + glyph.height_px * inv_dpi;
                 self.pushQuad(x0, y0, x1, y1, glyph.u0, glyph.v0, glyph.u1, glyph.v1, rgba);
