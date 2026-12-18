@@ -10,39 +10,52 @@ Complete public API reference for the `ziui` Zig module (`@import("ziui")`).
 
 ```zig
 const ziui = @import("ziui");
+const win = ziui.window;
 const sg = ziui.sokol.gfx;
-const sapp = ziui.sokol.app;
 
 var ui_ctx: ziui.Context = .{};
 
-export fn init() void {
-    // After sg.setup(...)
+fn init() void {
+    sg.setup(.{ .environment = win.environment() });
     ziui.setMaxDrawables(2); // Optional: lower Metal swapchain memory on macOS
-    ui_ctx.setupResources(sapp.dpiScale()); // Automatically syncs initial Dark/Light theme to system
+    ui_ctx.setupResources(win.dpiScale()); // Syncs initial Dark/Light theme to system
 }
 
-export fn event(ev: [*c]const sapp.Event) void {
-    ui_ctx.handleSokolEvent(&ev.*, sapp.dpiScale());
+fn event(ev: *const ziui.Event) void {
+    if (ziui.isFileDialogOpen()) return;
+    ui_ctx.handleEvent(ev);
 }
 
-export fn frame() void {
-    const dpi = @max(1.0, sapp.dpiScale());
-    const logical_w = sapp.widthf() / dpi;
-    const logical_h = sapp.heightf() / dpi;
-    const dt: f32 = @floatCast(std.math.clamp(sapp.frameDuration(), 0.0, 0.1));
+fn frame() void {
+    if (ziui.isFileDialogOpen()) return;
+    const dpi = @max(1.0, win.dpiScale());
+    const logical_w = win.widthf() / dpi;
+    const logical_h = win.heightf() / dpi;
+    const dt: f32 = @floatCast(std.math.clamp(win.frameDuration(), 0.0, 0.1));
 
-    ui_ctx.beginFrame(sapp.width(), sapp.height(), logical_w, logical_h, dt);
+    ui_ctx.beginFrame(win.width(), win.height(), logical_w, logical_h, dt);
     // Declare containers and widgets here...
     ui_ctx.endFrame();
 
-    sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
+    sg.beginPass(.{ .action = pass_action, .swapchain = win.swapchain() });
     ui_ctx.render();
     sg.endPass();
     sg.commit();
 }
 
-export fn cleanup() void {
+fn cleanup() void {
     ui_ctx.shutdownResources();
+    sg.shutdown();
+}
+
+pub fn main() void {
+    win.run(.{
+        .init_cb = init,
+        .frame_cb = frame,
+        .event_cb = event,
+        .cleanup_cb = cleanup,
+        .window_title = "My ziui App",
+    });
 }
 ```
 
@@ -112,7 +125,8 @@ pub const ContainerOpts = struct {
 |---|---|---|
 | `setupResources` | `fn (*Context, dpi_scale: f32) void` | Syncs initial theme to system appearance, initializes 2D renderer pipeline and shared `R8` font atlas. Call after `sg.setup()`. |
 | `shutdownResources` | `fn (*Context) void` | Releases platform IME hooks, font atlas, and GPU resources. Call before `sg.shutdown()`. |
-| `handleSokolEvent` | `fn (*Context, ev: *const sapp.Event, dpi_scale: f32) void` | Feeds `sokol_app` mouse, wheel, keyboard, char, and clipboard events into `ctx.input`. |
+| `handleEvent` | `fn (*Context, ev: *const Event) void` | Feeds unified `ziui.window.Event` (mouse, wheel, keyboard, char, clipboard) into `ctx.input`. |
+| `handleSokolEvent` | `fn (*Context, ev: *const sapp.Event, dpi_scale: f32) void` | Legacy compatibility wrapper translating `sokol_app` events into `handleEvent()`. |
 | `beginFrame` | `fn (*Context, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void` | Updates DPI scaling & EMA frame timing, ticks toasts, polls native IME, resets per-frame state, and opens the root node. |
 | `endFrame` | `fn (*Context) void` | Cycles `Tab`/`Shift+Tab` focus, runs 2-pass `Constraints Down, Sizes Up` layout, prunes stale nodes, builds batched 2D vertices, emits modal/popup/tooltip/toast/perf HUD layers, and uploads GPU buffers. Call **before** `sg.beginPass()`. |
 | `render` | `fn (*Context) void` | Issues batched `sokol_gfx` draw calls. Call **inside** `sg.beginPass() .. sg.endPass()`. |
@@ -227,7 +241,11 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 | `ziui.platform.isSystemDarkMode` | `fn () bool` | Returns `true` when OS dark mode is active on macOS (`true` fallback elsewhere). |
 | `ziui.openFileDialog` | `fn (out_buf: []u8, opts: FileDialogOpts) ?[]const u8` | Opens a native file open dialog (macOS `NSOpenPanel`, Linux `xdg-desktop-portal`, Windows stub returning `null`). Call outside `beginFrame()..endFrame()` (e.g. after `sg.commit()`) and guard `frame()`/`event()` with `ziui.isFileDialogOpen()`. |
 | `ziui.saveFileDialog` | `fn (out_buf: []u8, opts: FileDialogOpts) ?[]const u8` | Opens a native file save dialog (macOS `NSSavePanel`, Linux `xdg-desktop-portal`, Windows stub returning `null`). Call outside `beginFrame()..endFrame()` and guard `frame()`/`event()` with `ziui.isFileDialogOpen()`. |
-| `ziui.isFileDialogOpen` | `fn () bool` | Returns `true` while a native modal file dialog is active; return early from `sokol_app` `frame()`/`event()` callbacks to prevent macOS `runModal` re-entrancy into `sokol_gfx`. |
+| `ziui.isFileDialogOpen` | `fn () bool` | Returns `true` while a native modal file dialog is active; return early from `frame()`/`event()` callbacks to prevent macOS `runModal` re-entrancy into `sokol_gfx`. |
+| `ziui.window.run` | `fn (desc: AppDesc) void` | Starts the platform window loop (`sokol_app` on macOS/Windows, native Wayland + EGL on Linux). |
+| `ziui.window.environment` / `swapchain` | `fn () sg.Environment` / `fn () sg.Swapchain` | Provides backend-appropriate `sokol_gfx` setup environment and per-frame swapchain. |
+| `ziui.window.usesClientSideDecoration` | `fn () bool` | Returns `true` when the Linux Wayland compositor requires CSD (e.g. GNOME without `xdg-decoration`). |
+| `ziui.window.beginWindowMove` / `toggleMaximize` / `requestQuit` | `fn () void` | Window management actions for CSD title bars and shortcuts. |
 
 ---
 

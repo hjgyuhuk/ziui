@@ -15,24 +15,26 @@
   - 基于 `sokol_gfx`（库核心不依赖 `sokol.gl`），内联 Metal MSL / OpenGL GLSL / D3D11 HLSL 着色器
   - 20 字节紧凑顶点（`pos + uv + UBYTE4N`）、`16,000` Quad 容量与 `256` 批次上限，利用图集预留 `2×2` 白块实现无分支片元着色器
   - 内置主题感知的 R8 字形伽马对比度校正（深/浅主题均清晰锐利）、嵌套 Scissor 裁剪栈与 `(view, sampler, R8/RGBA8)` 按需切批
-- **共享 `R8` 多字号字体图集 & 原生 IME**（`src/font_atlas.zig`、`src/font_backend/`、`src/platform/`）
-  - Title / Body / Caption 3 档字号共用单张 `1024×1024` `R8` 纹理，通过 `copy_dst` + 脏行带增量上传，支持运行期跨屏 DPI 自动重建与满图集重置
-  - macOS 原生 `CoreText`（自动回退中文字体如 PingFang SC）+ `NSTextInputClient` 中文输入法支持（候选框光标定位与 preedit 预编辑串）
-  - Linux 原生 `Fontconfig` + `FreeType2`（持久化句柄缓存）
-  - Windows 预留 `DirectWrite` 后端接口（可正常交叉编译）
+- **统一窗口抽象与 Linux 原生 Wayland 后端**（`src/platform/window.zig`、`src/platform/wayland/`）
+  - 核心库与示例仅依赖 `ziui.window` + `sokol_gfx`（macOS / Windows 走 `sokol_app` 适配器；Linux 走自研原生 Wayland + EGL OpenGL 3.3 Core 后端，零 X11 依赖）
+  - Linux Wayland 协议栈：`xdg-shell`、`zxdg_decoration_manager_v1` 服务端标题栏 + 极简 32px CSD 回退（`windowTitleBar` + 8 方向边缘缩放，兼容 GNOME）、`wp_fractional_scale_v1` + `wp_viewporter` 分数缩放、`wp_cursor_shape_v1`、`wl_data_device_manager` 剪贴板、`zwp_text_input_v3` 中文 IME、按键连发定时器与按需 `poll()` + `wl_surface.frame` 帧节流（`eglSwapInterval(0)`）
+- **共享 `R8` 多字号字体图集、多语言与原生 IME**（`src/font_atlas.zig`、`src/font_backend/`、`src/platform/`）
+  - Title / Body / Caption 3 档字号共用单张 `1024×1024` `R8` 纹理，通过 `copy_dst` + 脏行带增量上传，支持运行期跨屏 DPI 自动重建、整数物理像素基线对齐与满图集重置
+  - 多语言支持：`##stable_id` 稳定节点 key 解耦、`ctx.setLocale()` 语言感知 CJK 异体字回退（macOS `CoreText` + Linux `Fontconfig` `FC_LANG` / `.ttc` `FC_INDEX`）与零分配 `UiStrings` 内置文案覆盖
+  - 原生中文 IME（macOS `NSTextInputClient`、Linux Wayland `zwp_text_input_v3`）与原生文件打开/保存对话框（macOS `NSOpenPanel`/`NSSavePanel`、Linux `xdg-desktop-portal` D-Bus）
 - **内置组件与键盘交互**（`src/widgets/`）
-  - 容器与布局：`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
-  - 展示、表格与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`badge`、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
-  - 交互与底座：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（支持 `↑`/`↓` + `Enter`）、`contextMenu`（快捷键、分割线、禁用项）、`textInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
+  - 容器与布局：`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`windowTitleBar`（CSD 回退）、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
+  - 展示、导航与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`spinner`、`badge`、`banner` / `dismissibleBanner`、`navItem` / `navItemWithBadge`、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
+  - 交互与菜单：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（支持 `↑`/`↓` + `Enter`）、`beginMenuBar` / `endMenuBar` / `beginMenu`、`menuButton`、`contextMenu`、`textInput` / `textInputWithPlaceholder` / `searchInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
 - **跟随系统深浅主题**：`setupResources()` 启动时自动跟随系统外观（macOS Dark/Light），并支持通过 `ctx.setThemeMode()` / `ctx.toggleThemeMode()` 随时切换
 
 ## 平台支持
 
-| 平台 | 图形后端 | 字体后端 | 中文 IME | 状态 |
+| 平台 | 窗口 / 图形后端 | 字体后端 | 中文 IME 与文件对话框 | 状态 |
 |---|---|---|---|---|
-| macOS | Metal | CoreText + CGBitmapContext | `NSTextInputClient` | 已验证 |
-| Linux | OpenGL | FreeType2 + Fontconfig | 基础字符输入 | 代码已就绪（需 `libfreetype-dev`、`libfontconfig-dev`） |
-| Windows | D3D11 | DirectWrite | 预留 | 预留 stub（可交叉编译） |
+| macOS | `sokol_app` + Metal | CoreText + CGBitmapContext | `NSTextInputClient` / `NSOpenPanel`+`NSSavePanel` | 已验证 |
+| Linux | 原生 Wayland + EGL (OpenGL 3.3 Core) | FreeType2 + Fontconfig（`FC_LANG` + `.ttc`） | `zwp_text_input_v3` / `xdg-desktop-portal` | 代码已就绪（需 `wayland-client`、`wayland-egl`、`EGL`、`xkbcommon`、`freetype`、`fontconfig`） |
+| Windows | `sokol_app` + D3D11 | DirectWrite | 预留 | 预留 stub（可交叉编译） |
 
 ## 目录结构
 
@@ -44,12 +46,12 @@
 │   ├── ui_tree.zig              # 持久节点池、哈希表、两遍布局与自动剪枝
 │   ├── ui_render.zig            # 保留树前序渲染器
 │   ├── renderer2d.zig           # 单 Pass 2D 批处理渲染器（MSL / GLSL / HLSL）
-│   ├── style.zig                # Color、Theme（Dark/Light）、工具函数
-│   ├── input.zig                # InputState、sokol 事件适配与 UTF-8 编辑
-│   ├── font_atlas.zig           # 共享 R8 多字号动态图集
+│   ├── style.zig                # Color、Theme（Dark/Light）、UiStrings、工具函数
+│   ├── input.zig                # InputState、统一 Event 适配与 UTF-8 编辑
+│   ├── font_atlas.zig           # 共享 R8 多字号动态图集（DPI 与多语言感知）
 │   ├── widgets/                 # 控件目录（layout / display / controls / select / text_input）
 │   ├── font_backend/            # macOS / Linux / Windows 字体后端
-│   └── platform/                # 平台适配（macOS IME 与 CAMetalLayer 控制）
+│   └── platform/                # 统一窗口层（sokol_app / Linux 原生 Wayland）、IME、文件对话框
 └── examples/
     ├── demo.zig                 # GPU Instancing 3D 压测（最高 50 万实例）+ 全组件展示 Demo
     ├── canvas.zig               # 原生 sokol_gfx GPU 实例化 3D 渲染画布（Orbit/Wave/Vortex/Torus）
@@ -79,17 +81,19 @@ exe.root_module.addImport("ziui", dep_ziui.module("ziui"));
 
 ```zig
 const ziui = @import("ziui");
-// init: ui_ctx.setupResources(sapp.dpiScale());
-// event: ui_ctx.handleSokolEvent(&ev, sapp.dpiScale());
+const win = ziui.window;
+// init:    sg.setup(.{ .environment = win.environment() }); ui_ctx.setupResources(win.dpiScale());
+// event:   ui_ctx.handleEvent(ev);
 // frame:
-//   ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
-//   ... 调用 ui_ctx.beginColumn / button / slider / textInput ...
+//   ui_ctx.beginFrame(win.width(), win.height(), win.widthf() / dpi, win.heightf() / dpi, dt);
+//   ... 调用 ui_ctx.beginMenuBar / beginColumn / navItem / button / searchInput ...
 //   ui_ctx.endFrame();
-//   sg.beginPass(...);
+//   sg.beginPass(.{ .action = pass_action, .swapchain = win.swapchain() });
 //   ui_ctx.render();
 //   sg.endPass();
 //   sg.commit();
-// cleanup: ui_ctx.shutdownResources();
+// cleanup: ui_ctx.shutdownResources(); sg.shutdown();
+// main:    win.run(.{ .init_cb = init, .frame_cb = frame, .event_cb = event, .cleanup_cb = cleanup });
 ```
 
 完整类型、控件签名与按需渲染说明见 [doc/API.md](doc/API.md)。
