@@ -23,8 +23,20 @@ fn attachPlatformFontBackend(b: *std.Build, mod: *std.Build.Module, target: std.
                 .file = b.path("src/font_backend/freetype_atlas.c"),
                 .flags = &.{"-std=c11"},
             });
+            mod.addCSourceFile(.{
+                .file = b.path("src/platform/wayland/wayland_protocols.c"),
+                .flags = &.{"-std=c11"},
+            });
+            mod.addCSourceFile(.{
+                .file = b.path("src/platform/wayland/wayland_backend.c"),
+                .flags = &.{"-std=c11"},
+            });
             mod.linkSystemLibrary("freetype", .{});
             mod.linkSystemLibrary("fontconfig", .{});
+            mod.linkSystemLibrary("wayland-client", .{});
+            mod.linkSystemLibrary("wayland-egl", .{});
+            mod.linkSystemLibrary("EGL", .{});
+            mod.linkSystemLibrary("xkbcommon", .{});
         },
         .windows => {
             // DirectWrite backend is currently a stub in src/font_backend/windows.zig.
@@ -37,10 +49,19 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const dep_sokol = b.dependency("sokol", .{
-        .target = target,
-        .optimize = optimize,
-    });
+    const dep_sokol = if (target.result.os.tag == .linux)
+        b.dependency("sokol", .{
+            .target = target,
+            .optimize = optimize,
+            .x11 = false,
+            .wayland = true,
+            .egl = true,
+        })
+    else
+        b.dependency("sokol", .{
+            .target = target,
+            .optimize = optimize,
+        });
 
     // Public library module consumed by downstream Zig projects via:
     //   const dep_ziui = b.dependency("ziui", .{ .target = target, .optimize = optimize });

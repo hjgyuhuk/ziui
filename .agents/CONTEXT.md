@@ -17,7 +17,7 @@ description: Static facts of this project — goal, global invariants, and envir
 - **Toolchain**: Zig `0.17.1`.
 - **Dependencies**: `sokol-zig` (required); `zigimg` (lazy dependency used only by the image viewer example).
 - **Platform targets**:
-  - macOS: Metal + CoreText + `NSTextInputClient` native IME (verified).
-  - Linux: OpenGL + FreeType2 + Fontconfig (requires system `libfreetype` and `libfontconfig`).
-  - Windows: D3D11 + DirectWrite stub (must continue to cross-compile cleanly with `zig build -Dtarget=x86_64-windows`).
+  - macOS: `sokol_app` + Metal + CoreText + `NSTextInputClient` native IME (verified).
+  - Linux: Native Wayland (`wl_compositor` / `xdg-shell` / `xdg-decoration-v1` / `fractional-scale-v1` / `viewporter` / `cursor-shape-v1` / `text-input-v3` / `wl_data_device`) + EGL OpenGL 3.3 Core (`sokol_gfx`) + FreeType2 + Fontconfig (requires `libwayland-client`, `libwayland-egl`, `libEGL`, `libxkbcommon`, `libfreetype`, `libfontconfig`).
+  - Windows: `sokol_app` + D3D11 + DirectWrite stub (must continue to cross-compile cleanly with `zig build -Dtarget=x86_64-windows`).
 - **Standard verification commands**: `zig build test`, `zig build`, `zig build -Dtarget=x86_64-windows`, `zig build run`, `zig build run-viewer`.

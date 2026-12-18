@@ -1,7 +1,7 @@
 const std = @import("std");
 const sokol = @import("sokol");
-const sapp = sokol.app;
 const sg = sokol.gfx;
+const window = @import("platform/window.zig");
 
 pub const style = @import("style.zig");
 pub const input = @import("input.zig");
@@ -461,7 +461,11 @@ pub const UiContext = struct {
         return font_atlas.backend_name;
     }
 
-    pub fn handleSokolEvent(self: *UiContext, ev: *const sapp.Event, dpi_scale: f32) void {
+    pub fn handleEvent(self: *UiContext, ev: *const window.Event) void {
+        self.input.handleEvent(ev);
+    }
+
+    pub fn handleSokolEvent(self: *UiContext, ev: *const sokol.app.Event, dpi_scale: f32) void {
         self.input.handleSokolEvent(ev, dpi_scale);
     }
 

@@ -9,8 +9,16 @@ pub const renderer2d = @import("renderer2d.zig");
 pub const font_atlas = @import("font_atlas.zig");
 pub const font_backend = @import("font_backend/backend.zig");
 pub const platform = @import("platform/platform.zig");
+pub const window = @import("platform/window.zig");
 
 pub const Context = ui.UiContext;
+pub const Event = window.Event;
+pub const EventType = window.EventType;
+pub const KeyCode = window.KeyCode;
+pub const MouseButton = window.MouseButton;
+pub const Modifiers = window.Modifiers;
+pub const CursorShape = window.CursorShape;
+pub const AppDesc = window.AppDesc;
 pub const Color = style.Color;
 pub const Theme = style.Theme;
 pub const ThemeMode = style.ThemeMode;

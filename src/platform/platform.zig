@@ -1,7 +1,8 @@
 const builtin = @import("builtin");
 const sokol = @import("sokol");
-const sapp = sokol.app;
 const linux_portal = @import("linux_portal.zig");
+const window = @import("window.zig");
+const wayland_backend = @import("wayland_backend.zig");
 
 pub const FileFilter = struct {
     name: []const u8,
@@ -97,33 +98,33 @@ pub fn isSystemDarkMode() bool {
 
 pub fn setMaxDrawables(count: i32) void {
     if (builtin.os.tag == .macos) {
-        ziui_macos_set_max_drawables(sapp.macosGetWindow(), count);
+        ziui_macos_set_max_drawables(sokol.app.macosGetWindow(), count);
     }
 }
 
 pub fn getClipboardText() []const u8 {
-    return sapp.getClipboardString();
+    return window.getClipboardText();
 }
 
 pub fn setClipboardText(text: []const u8) void {
-    var zbuf: [512]u8 = undefined;
-    var n = @min(text.len, zbuf.len - 1);
-    while (n > 0 and n < text.len and (text[n] & 0xC0) == 0x80) : (n -= 1) {}
-    @memcpy(zbuf[0..n], text[0..n]);
-    zbuf[n] = 0;
-    sapp.setClipboardString(zbuf[0..n :0]);
+    window.setClipboardText(text);
 }
 
 pub fn hasPendingImeActivity() bool {
     if (builtin.os.tag == .macos) {
         return ziui_macos_ime_has_pending();
     }
+    if (builtin.os.tag == .linux) {
+        return wayland_backend.hasPendingImeActivity();
+    }
     return false;
 }
 
 pub fn setImeActive(active: bool, caret_x: f32, caret_y: f32, caret_h: f32) void {
     if (builtin.os.tag == .macos) {
-        ziui_macos_ime_set_active(sapp.macosGetWindow(), active, caret_x, caret_y, caret_h);
+        ziui_macos_ime_set_active(sokol.app.macosGetWindow(), active, caret_x, caret_y, caret_h);
+    } else if (builtin.os.tag == .linux) {
+        wayland_backend.setImeActive(active, caret_x, caret_y, caret_h);
     }
 }
 
@@ -155,6 +156,8 @@ pub fn pollIme(commit_buf: []u8, preedit_buf: []u8) PollResult {
             &res.shift_down,
             &res.ime_active,
         );
+    } else if (builtin.os.tag == .linux) {
+        return wayland_backend.pollIme(commit_buf, preedit_buf);
     }
     return res;
 }

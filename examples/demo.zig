@@ -1,8 +1,7 @@
 const std = @import("std");
 const ziui = @import("ziui");
-const sapp = ziui.sokol.app;
+const win = ziui.window;
 const sg = ziui.sokol.gfx;
-const sglue = ziui.sokol.glue;
 const slog = ziui.sokol.log;
 
 const canvas = @import("canvas.zig");
@@ -87,9 +86,9 @@ fn nextRandomFloat(state: *u64) f32 {
     return @as(f32, @floatFromInt(val)) / @as(f32, @floatFromInt(@as(u64, 1) << 24));
 }
 
-export fn init() void {
+fn init() void {
     sg.setup(.{
-        .environment = sglue.environment(),
+        .environment = win.environment(),
         .logger = .{ .func = slog.func },
     });
 
@@ -99,19 +98,19 @@ export fn init() void {
     };
 
     initDefaultTitle();
-    app_state.ui_ctx.setupResources(sapp.dpiScale());
+    app_state.ui_ctx.setupResources(win.dpiScale());
     app_state.scene.setupPipelines();
 }
 
-export fn frame() void {
+fn frame() void {
     if (ziui.isFileDialogOpen()) return;
 
-    const dpi = @max(1.0, sapp.dpiScale());
-    const fb_w = sapp.width();
-    const fb_h = sapp.height();
-    const logical_w = sapp.widthf() / dpi;
-    const logical_h = sapp.heightf() / dpi;
-    const dt: f32 = @floatCast(std.math.clamp(sapp.frameDuration(), 0.0, 0.1));
+    const dpi = @max(1.0, win.dpiScale());
+    const fb_w = win.width();
+    const fb_h = win.height();
+    const logical_w = win.widthf() / dpi;
+    const logical_h = win.heightf() / dpi;
+    const dt: f32 = @floatCast(std.math.clamp(win.frameDuration(), 0.0, 0.1));
 
     if (app_state.params.animate and !app_state.dragging_orbit) {
         app_state.params.yaw += dt * app_state.params.spin_speed;
@@ -175,7 +174,7 @@ export fn frame() void {
     const vp_h: i32 = @max(0, fb_h - vp_y);
     sg.beginPass(.{
         .action = app_state.pass_action,
-        .swapchain = sglue.swapchain(),
+        .swapchain = win.swapchain(),
     });
     app_state.scene_stats = app_state.scene.render(vp_x, vp_y, vp_w, vp_h, app_state.params);
     app_state.ui_ctx.render();
@@ -294,7 +293,7 @@ fn buildMenuBar(ctx: *ziui.Context) void {
         switch (picked) {
             0 => app_state.pending_dialog = .open_file,
             1 => app_state.pending_dialog = .save_file,
-            3 => sapp.requestQuit(),
+            3 => win.requestQuit(),
             else => {},
         }
     }
@@ -695,44 +694,46 @@ fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {
     ctx.drawOverlayText(.caption, hint_x, hint_y, text, ctx.theme.text_muted);
 }
 
-export fn event(ev_ptr: [*c]const sapp.Event) void {
+fn event(ev: *const ziui.Event) void {
     if (ziui.isFileDialogOpen()) return;
-    const ev = ev_ptr.*;
-    app_state.ui_ctx.handleSokolEvent(&ev, sapp.dpiScale());
+    app_state.ui_ctx.handleEvent(ev);
 
-    if (ev.type == .KEY_DOWN and !ev.key_repeat and !app_state.ui_ctx.isKeyboardCaptured()) {
+    if (ev.kind == .key_down and !ev.key_repeat and !app_state.ui_ctx.isKeyboardCaptured()) {
         switch (ev.key_code) {
-            .SPACE => app_state.params.animate = !app_state.params.animate,
-            .R => {
+            .space => app_state.params.animate = !app_state.params.animate,
+            .r => {
                 app_state.params = .{};
                 app_state.shape_idx = 3;
                 app_state.effect_idx = 0;
             },
-            .ESCAPE => sapp.requestQuit(),
+            .escape => win.requestQuit(),
             else => {},
         }
     }
 }
 
-export fn cleanup() void {
+fn needsRedraw() bool {
+    return app_state.params.animate or app_state.dragging_orbit or app_state.ui_ctx.needsRedraw();
+}
+
+fn cleanup() void {
     app_state.scene.shutdown();
     app_state.ui_ctx.shutdownResources();
     sg.shutdown();
 }
 
 pub fn main() void {
-    sapp.run(.{
+    win.run(.{
         .init_cb = init,
         .frame_cb = frame,
         .event_cb = event,
         .cleanup_cb = cleanup,
+        .needs_redraw_cb = needsRedraw,
         .width = 1040,
         .height = 680,
         .high_dpi = true,
         .enable_clipboard = true,
         .sample_count = 4,
         .window_title = "ziui Demo",
-        .icon = .{ .sokol_default = true },
-        .logger = .{ .func = slog.func },
     });
 }

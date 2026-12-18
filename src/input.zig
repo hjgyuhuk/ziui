@@ -1,8 +1,8 @@
 const std = @import("std");
 const sokol = @import("sokol");
-const sapp = sokol.app;
 const font_atlas = @import("font_atlas.zig");
 const platform = @import("platform/platform.zig");
+const window = @import("platform/window.zig");
 
 pub const InputState = struct {
     mouse_x: f32 = 0.0,
@@ -106,78 +106,80 @@ pub const InputState = struct {
         }
     }
 
-    pub fn handleSokolEvent(self: *InputState, ev: *const sapp.Event, dpi_scale: f32) void {
-        const dpi = @max(1.0, dpi_scale);
-        self.shift_down = (ev.modifiers & sapp.modifier_shift) != 0;
-        self.cmd_or_ctrl_down = (ev.modifiers & (sapp.modifier_super | sapp.modifier_ctrl)) != 0;
-        switch (ev.type) {
-            .MOUSE_MOVE => {
-                self.mouse_x = ev.mouse_x / dpi;
-                self.mouse_y = ev.mouse_y / dpi;
+    pub fn handleEvent(self: *InputState, ev: *const window.Event) void {
+        self.shift_down = ev.modifiers.shift;
+        self.cmd_or_ctrl_down = ev.modifiers.cmdOrCtrl();
+        switch (ev.kind) {
+            .mouse_move => {
+                self.mouse_x = ev.mouse_x;
+                self.mouse_y = ev.mouse_y;
             },
-            .MOUSE_DOWN => {
-                self.mouse_x = ev.mouse_x / dpi;
-                self.mouse_y = ev.mouse_y / dpi;
-                if (ev.mouse_button == .LEFT) {
+            .mouse_down => {
+                self.mouse_x = ev.mouse_x;
+                self.mouse_y = ev.mouse_y;
+                if (ev.mouse_button == .left) {
                     self.mouse_down = true;
                     self.mouse_pressed = true;
-                } else if (ev.mouse_button == .RIGHT) {
+                } else if (ev.mouse_button == .right) {
                     self.right_mouse_pressed = true;
                 }
             },
-            .MOUSE_UP => {
-                self.mouse_x = ev.mouse_x / dpi;
-                self.mouse_y = ev.mouse_y / dpi;
-                if (ev.mouse_button == .LEFT) {
+            .mouse_up => {
+                self.mouse_x = ev.mouse_x;
+                self.mouse_y = ev.mouse_y;
+                if (ev.mouse_button == .left) {
                     self.mouse_down = false;
                     self.mouse_released = true;
-                } else if (ev.mouse_button == .RIGHT) {
+                } else if (ev.mouse_button == .right) {
                     self.right_mouse_released = true;
                 }
             },
-            .MOUSE_SCROLL => {
+            .mouse_scroll => {
                 self.scroll_x += ev.scroll_x;
                 self.scroll_y += ev.scroll_y;
             },
-            .CLIPBOARD_PASTED => {
+            .clipboard_pasted => {
                 self.paste_pressed = true;
             },
-            .CHAR => {
-                const cmd_or_ctrl = (ev.modifiers & (sapp.modifier_super | sapp.modifier_ctrl)) != 0;
-                if (!cmd_or_ctrl and ev.char_code >= 32 and ev.char_code <= 0x10FFFF) {
+            .char => {
+                if (!ev.modifiers.cmdOrCtrl() and ev.char_code >= 32 and ev.char_code <= 0x10FFFF) {
                     self.pushCodepoint(@intCast(ev.char_code));
                 }
             },
-            .KEY_DOWN => {
-                const cmd_or_ctrl = (ev.modifiers & (sapp.modifier_super | sapp.modifier_ctrl)) != 0;
-                if (cmd_or_ctrl) {
+            .key_down => {
+                if (ev.modifiers.cmdOrCtrl()) {
                     switch (ev.key_code) {
-                        .A => self.select_all_pressed = true,
-                        .C => self.copy_pressed = true,
-                        // Paste is delivered via .CLIPBOARD_PASTED when enable_clipboard = true,
+                        .a => self.select_all_pressed = true,
+                        .c => self.copy_pressed = true,
+                        // Paste is delivered via .clipboard_pasted when clipboard is enabled,
                         // avoiding duplicate pastes across frames.
-                        .X => self.cut_pressed = true,
+                        .x => self.cut_pressed = true,
                         else => {},
                     }
                 } else {
                     switch (ev.key_code) {
-                        .BACKSPACE => self.backspace_pressed = true,
-                        .DELETE => self.delete_pressed = true,
-                        .ENTER, .KP_ENTER => self.enter_pressed = true,
-                        .ESCAPE => self.escape_pressed = true,
-                        .LEFT => self.left_pressed = true,
-                        .RIGHT => self.right_pressed = true,
-                        .UP => self.up_pressed = true,
-                        .DOWN => self.down_pressed = true,
-                        .TAB => self.tab_pressed = true,
-                        .HOME => self.home_pressed = true,
-                        .END => self.end_pressed = true,
+                        .backspace => self.backspace_pressed = true,
+                        .delete => self.delete_pressed = true,
+                        .enter, .kp_enter => self.enter_pressed = true,
+                        .escape => self.escape_pressed = true,
+                        .left => self.left_pressed = true,
+                        .right => self.right_pressed = true,
+                        .up => self.up_pressed = true,
+                        .down => self.down_pressed = true,
+                        .tab => self.tab_pressed = true,
+                        .home => self.home_pressed = true,
+                        .end => self.end_pressed = true,
                         else => {},
                     }
                 }
             },
             else => {},
         }
+    }
+
+    pub fn handleSokolEvent(self: *InputState, ev: *const sokol.app.Event, dpi_scale: f32) void {
+        const translated = window.fromSokolEvent(ev, dpi_scale);
+        self.handleEvent(&translated);
     }
 
     pub fn endFrame(self: *InputState) void {

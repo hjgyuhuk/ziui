@@ -2,10 +2,9 @@ const std = @import("std");
 const ziui = @import("ziui");
 const zigimg = @import("zigimg");
 
-const sapp = ziui.sokol.app;
+const win = ziui.window;
 const sg = ziui.sokol.gfx;
 const sgl = ziui.sokol.gl;
-const sglue = ziui.sokol.glue;
 const slog = ziui.sokol.log;
 
 const LoadedImage = struct {
@@ -346,9 +345,9 @@ fn fitImageToCanvas(canvas_rect: ziui.Rect) void {
     state.pan_y = 0.0;
 }
 
-export fn init() void {
+fn init() void {
     sg.setup(.{
-        .environment = sglue.environment(),
+        .environment = win.environment(),
         .logger = .{ .func = slog.func },
     });
 
@@ -413,7 +412,7 @@ export fn init() void {
     });
 
     ziui.setMaxDrawables(2);
-    state.ui_ctx.setupResources(sapp.dpiScale());
+    state.ui_ctx.setupResources(win.dpiScale());
 
     if (state.path_len > 0) {
         loadImageFromPath(state.path_buf[0..state.path_len]);
@@ -423,8 +422,8 @@ export fn init() void {
     }
 }
 
-export fn frame() void {
-    const dt: f32 = @floatCast(std.math.clamp(sapp.frameDuration(), 0.0, 0.1));
+fn frame() void {
+    const dt: f32 = @floatCast(std.math.clamp(win.frameDuration(), 0.0, 0.1));
 
     // Wake immediately on deferred actions, dragging, or native IME activity
     if (state.pending_action != .none or state.dragging_pan or state.dragging_crop or ziui.Context.hasPendingImeActivity()) {
@@ -464,11 +463,11 @@ export fn frame() void {
         },
     }
 
-    const dpi = @max(1.0, sapp.dpiScale());
-    const fb_w = sapp.width();
-    const fb_h = sapp.height();
-    const logical_w = sapp.widthf() / dpi;
-    const logical_h = sapp.heightf() / dpi;
+    const dpi = @max(1.0, win.dpiScale());
+    const fb_w = win.width();
+    const fb_h = win.height();
+    const logical_w = win.widthf() / dpi;
+    const logical_h = win.heightf() / dpi;
 
     const panel_w = std.math.clamp(state.sidebar_width, 230.0, @max(230.0, logical_w * 0.6));
     const splitter_w: f32 = 6.0;
@@ -546,7 +545,7 @@ export fn frame() void {
     // 3) Submit GPU pass
     sg.beginPass(.{
         .action = state.pass_action,
-        .swapchain = sglue.swapchain(),
+        .swapchain = win.swapchain(),
     });
     sgl.draw();
     state.ui_ctx.render();
@@ -845,39 +844,38 @@ fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {
     ctx.drawOverlayText(.caption, hint_x, hint_y, text, ctx.theme.text_muted);
 }
 
-export fn event(ev_ptr: [*c]const sapp.Event) void {
-    const ev = ev_ptr.*;
-    state.ui_ctx.handleSokolEvent(&ev, sapp.dpiScale());
+fn event(ev: *const ziui.Event) void {
+    state.ui_ctx.handleEvent(ev);
     state.redraw_cooldown = 0.45;
 
-    switch (ev.type) {
-        .FILES_DROPPED => {
-            if (sapp.getNumDroppedFiles() > 0) {
-                const dropped = sapp.getDroppedFilePath(0);
+    switch (ev.kind) {
+        .files_dropped => {
+            if (win.getNumDroppedFiles() > 0) {
+                const dropped = win.getDroppedFilePath(0);
                 setPathText(dropped);
                 state.pending_action = .load_path;
             }
         },
-        .MOUSE_SCROLL => {
+        .mouse_scroll => {
             const over_canvas = state.ui_ctx.input.mouse_x > state.sidebar_width + 6.0;
             if (over_canvas and !state.ui_ctx.isPointerCaptured() and @abs(ev.scroll_y) > 0.001) {
                 const factor: f32 = if (ev.scroll_y > 0.0) 1.12 else (1.0 / 1.12);
                 state.zoom = std.math.clamp(state.zoom * factor, 0.05, 8.0);
             }
         },
-        .KEY_DOWN => {
+        .key_down => {
             if (!ev.key_repeat and !state.ui_ctx.isKeyboardCaptured()) {
                 switch (ev.key_code) {
-                    .C => state.crop_mode = !state.crop_mode,
-                    .F => state.fit_on_next_frame = true,
+                    .c => state.crop_mode = !state.crop_mode,
+                    .f => state.fit_on_next_frame = true,
                     ._1 => {
                         state.zoom = 1.0;
                         state.pan_x = 0.0;
                         state.pan_y = 0.0;
                     },
-                    .EQUAL, .KP_ADD => state.zoom = std.math.clamp(state.zoom * 1.25, 0.05, 8.0),
-                    .MINUS, .KP_SUBTRACT => state.zoom = std.math.clamp(state.zoom / 1.25, 0.05, 8.0),
-                    .ESCAPE => sapp.requestQuit(),
+                    .equal, .kp_add => state.zoom = std.math.clamp(state.zoom * 1.25, 0.05, 8.0),
+                    .minus, .kp_subtract => state.zoom = std.math.clamp(state.zoom / 1.25, 0.05, 8.0),
+                    .escape => win.requestQuit(),
                     else => {},
                 }
             }
@@ -886,7 +884,11 @@ export fn event(ev_ptr: [*c]const sapp.Event) void {
     }
 }
 
-export fn cleanup() void {
+fn needsRedraw() bool {
+    return state.redraw_cooldown > 0.0 or state.ui_ctx.needsRedraw() or state.dragging_pan or state.dragging_crop;
+}
+
+fn cleanup() void {
     state.loaded.destroy();
     sg.destroyView(state.checker_view);
     sg.destroyImage(state.checker_img);
@@ -911,22 +913,19 @@ pub fn main(proc_init: std.process.Init) void {
         }
     } else |_| {}
 
-    sapp.run(.{
+    win.run(.{
         .init_cb = init,
         .frame_cb = frame,
         .event_cb = event,
         .cleanup_cb = cleanup,
+        .needs_redraw_cb = needsRedraw,
         .width = 1120,
         .height = 720,
-        .depth_format = .NONE,
+        .depth_format = .none,
         .high_dpi = true,
         .enable_clipboard = true,
         .enable_dragndrop = true,
-        .max_dropped_files = 1,
-        .max_dropped_file_path_length = 512,
         .sample_count = 1,
         .window_title = "ziui + zigimg Image Viewer",
-        .icon = .{ .sokol_default = true },
-        .logger = .{ .func = slog.func },
     });
 }
