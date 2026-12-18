@@ -7,10 +7,38 @@ const font_atlas = @import("font_atlas.zig");
 const renderer2d = @import("renderer2d.zig");
 const display_widget = @import("widgets/display.zig");
 const select_widget = @import("widgets/select.zig");
+const motion = @import("motion/motion.zig");
 
 const Color = style.Color;
 const Rect = ui_tree.Rect;
 const TextStyle = ui_tree.TextStyle;
+const Pose2D = motion.Pose2D;
+
+fn applyPoseToRect(r: Rect, pose: Pose2D) Rect {
+    const w = @max(0.0, r.w * pose.scale_x);
+    const h = @max(0.0, r.h * pose.scale_y);
+    return .{
+        .x = r.x + (r.w - w) * 0.5 + pose.dx,
+        .y = r.y + (r.h - h) * 0.5 + pose.dy,
+        .w = w,
+        .h = h,
+    };
+}
+
+fn applyPoseTopAnchored(r: Rect, pose: Pose2D) Rect {
+    const w = @max(0.0, r.w * pose.scale_x);
+    const h = @max(0.0, r.h * pose.scale_y);
+    return .{
+        .x = r.x + (r.w - w) * 0.5 + pose.dx,
+        .y = r.y + pose.dy,
+        .w = w,
+        .h = h,
+    };
+}
+
+fn mulAlpha(c: Color, a: f32) Color {
+    return .{ .r = c.r, .g = c.g, .b = c.b, .a = c.a * a };
+}
 
 pub fn slotForStyle(text_style: TextStyle) font_atlas.FontSlot {
     return switch (text_style) {
@@ -31,7 +59,7 @@ pub fn renderTree(
     preedit: []const u8,
 ) void {
     if (tree.root_idx == ui_tree.null_node) return;
-    renderNode(tree, tree.root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, preedit);
+    renderNode(tree, tree.root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, preedit, 0.0, 0.0);
 }
 
 fn drawFilledRect(renderer: *renderer2d.Renderer2D, rect: Rect, color: Color) void {
@@ -52,9 +80,16 @@ fn renderNode(
     elapsed_time: f32,
     blink_time: f32,
     active_preedit: []const u8,
+    offset_x: f32,
+    offset_y: f32,
 ) void {
     const node = &tree.nodes[idx];
-    const rect = node.rect;
+    const rect = Rect{
+        .x = node.rect.x + offset_x,
+        .y = node.rect.y + offset_y,
+        .w = node.rect.w,
+        .h = node.rect.h,
+    };
 
     switch (node.spec.kind) {
         .container => {
@@ -281,10 +316,11 @@ fn renderNode(
                 .w = track_w,
                 .h = track_h,
             };
-            drawFilledRect(renderer, track, if (node.spec.checked) theme.accent else theme.border);
+            const toggle_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
+            drawFilledRect(renderer, track, Color.mix(theme.border, theme.accent, toggle_t));
 
             const knob_size: f32 = 12.0;
-            const knob_x = if (node.spec.checked) track.x + track.w - knob_size - 2.0 else track.x + 2.0;
+            const knob_x = track.x + 2.0 + (track.w - knob_size - 4.0) * toggle_t;
             drawFilledRect(renderer, .{
                 .x = knob_x,
                 .y = track.y + 2.0,
@@ -300,17 +336,16 @@ fn renderNode(
                 .w = box_size,
                 .h = box_size,
             };
-            const box_bg = if (node.spec.checked)
-                Color.mix(theme.accent, theme.accent_hover, node.hover_t)
-            else
-                Color.mix(theme.surface, theme.surface_hover, node.hover_t);
-            drawFilledRect(renderer, box, box_bg);
-            drawRectOutline(renderer, box, Color.mix(theme.border, theme.accent, if (node.spec.checked) 1.0 else node.hover_t));
+            const check_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
+            const unchecked_bg = Color.mix(theme.surface, theme.surface_hover, node.hover_t);
+            const checked_bg = Color.mix(theme.accent, theme.accent_hover, node.hover_t);
+            drawFilledRect(renderer, box, Color.mix(unchecked_bg, checked_bg, check_t));
+            drawRectOutline(renderer, box, Color.mix(theme.border, theme.accent, @max(check_t, node.hover_t)));
 
-            if (node.spec.checked) {
+            if (check_t > 0.01) {
                 const c = theme.text_on_accent;
-                renderer.pushLine(box.x + 3.5, box.y + 8.5, box.x + 6.5, box.y + 11.5, 1.8, c.r, c.g, c.b, 1.0);
-                renderer.pushLine(box.x + 6.0, box.y + 11.5, box.x + 12.5, box.y + 4.5, 1.8, c.r, c.g, c.b, 1.0);
+                renderer.pushLine(box.x + 3.5, box.y + 8.5, box.x + 6.5, box.y + 11.5, 1.8, c.r, c.g, c.b, check_t);
+                renderer.pushLine(box.x + 6.0, box.y + 11.5, box.x + 12.5, box.y + 4.5, 1.8, c.r, c.g, c.b, check_t);
             }
 
             const slot = slotForStyle(node.spec.text_style);
@@ -325,12 +360,20 @@ fn renderNode(
                 .w = box_size,
                 .h = box_size,
             };
+            const radio_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
             const bg = Color.mix(theme.surface, theme.surface_hover, node.hover_t);
             drawFilledRect(renderer, box, bg);
-            drawRectOutline(renderer, box, Color.mix(theme.border, theme.accent, if (node.spec.selected) 1.0 else node.hover_t));
+            drawRectOutline(renderer, box, Color.mix(theme.border, theme.accent, @max(radio_t, node.hover_t)));
 
-            if (node.spec.selected) {
-                drawFilledRect(renderer, box.inset(4.0), theme.accent);
+            if (radio_t > 0.01) {
+                const dot_size = (box_size - 8.0) * (0.4 + 0.6 * radio_t);
+                const dot = Rect{
+                    .x = box.x + (box.w - dot_size) * 0.5,
+                    .y = box.y + (box.h - dot_size) * 0.5,
+                    .w = dot_size,
+                    .h = dot_size,
+                };
+                drawFilledRect(renderer, dot, mulAlpha(theme.accent, radio_t));
             }
 
             const slot = slotForStyle(node.spec.text_style);
@@ -346,8 +389,9 @@ fn renderNode(
                 .w = rect.w,
                 .h = 28.0,
             };
-            const bg = Color.mix(theme.surface, theme.surface_hover, if (node.spec.checked) 1.0 else node.hover_t);
-            const border = if (node.spec.checked) theme.accent else Color.mix(theme.border, theme.accent, node.hover_t);
+            const focus_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
+            const bg = Color.mix(theme.surface, theme.surface_hover, @max(focus_t, node.hover_t));
+            const border = Color.mix(theme.border, theme.accent, @max(focus_t, node.hover_t));
             drawFilledRect(renderer, box, bg);
             drawRectOutline(renderer, box, border);
 
@@ -383,8 +427,9 @@ fn renderNode(
                     .w = rect.w,
                     .h = 28.0,
                 };
-            const bg = Color.mix(theme.panel_bg, theme.surface, if (node.spec.focused) 1.0 else node.hover_t * 0.5);
-            const border = if (node.spec.focused) theme.accent else Color.mix(theme.border, theme.accent, node.hover_t);
+            const focus_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
+            const bg = Color.mix(theme.panel_bg, theme.surface, @max(focus_t, node.hover_t * 0.5));
+            const border = Color.mix(theme.border, theme.accent, @max(focus_t, node.hover_t));
             drawFilledRect(renderer, box, bg);
             drawRectOutline(renderer, box, border);
 
@@ -523,8 +568,9 @@ fn renderNode(
                 drawFilledRect(renderer, .{ .x = track.x, .y = track.y, .w = fill_w, .h = track.h }, theme.accent);
             }
 
-            const thumb_w: f32 = 8.0;
-            const thumb_x = std.math.clamp(track.x + fill_w - thumb_w * 0.5, track.x, track.x + track.w - thumb_w);
+            const thumb_w: f32 = @min(8.0, track.w);
+            const thumb_max_x = @max(track.x, track.x + track.w - thumb_w);
+            const thumb_x = std.math.clamp(track.x + fill_w - thumb_w * 0.5, track.x, thumb_max_x);
             drawFilledRect(renderer, .{
                 .x = thumb_x,
                 .y = track.y - 3.0,
@@ -725,7 +771,7 @@ fn renderNode(
 
     var child = node.first_child;
     while (child != ui_tree.null_node) : (child = tree.nodes[child].next_sibling) {
-        renderNode(tree, child, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit);
+        renderNode(tree, child, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit, offset_x, offset_y);
     }
 
     if (node.spec.clip_scroll) {
@@ -762,53 +808,57 @@ pub fn renderPopupMenu(
     atlas: *font_atlas.FontAtlas,
     renderer: *renderer2d.Renderer2D,
     dpi_scale: f32,
+    pose: Pose2D,
 ) void {
     if (!cmd.active or cmd.item_count == 0) return;
+    const alpha = std.math.clamp(pose.alpha, 0.0, 1.0);
+    if (alpha <= 0.001) return;
 
+    const menu_rect = applyPoseTopAnchored(cmd.rect, pose);
     renderer.resetScissor();
-    drawFilledRect(renderer, cmd.rect, theme.panel_bg);
-    drawRectOutline(renderer, cmd.rect, theme.accent);
+    drawFilledRect(renderer, menu_rect, mulAlpha(theme.panel_bg, alpha));
+    drawRectOutline(renderer, menu_rect, mulAlpha(theme.accent, alpha));
 
-    const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((cmd.rect.x + 2.0) * dpi_scale))));
-    const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((cmd.rect.y + 2.0) * dpi_scale))));
-    const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil(@max(0.0, cmd.rect.w - 4.0) * dpi_scale))));
-    const sc_h: i32 = @max(0, @as(i32, @intFromFloat(@ceil(@max(0.0, cmd.rect.h - 4.0) * dpi_scale))));
+    const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((menu_rect.x + 2.0) * dpi_scale))));
+    const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((menu_rect.y + 2.0) * dpi_scale))));
+    const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil(@max(0.0, menu_rect.w - 4.0) * dpi_scale))));
+    const sc_h: i32 = @max(0, @as(i32, @intFromFloat(@ceil(@max(0.0, menu_rect.h - 4.0) * dpi_scale))));
     renderer.pushScissor(.{ .x = sc_x, .y = sc_y, .w = sc_w, .h = sc_h });
 
     const pad_v: f32 = 4.0;
-    var cur_y = cmd.rect.y + pad_v;
+    var cur_y = menu_rect.y + pad_v;
     for (0..cmd.item_count) |i| {
         const rh = cmd.rowHeight(i);
         if (cmd.separators[i]) {
             drawFilledRect(renderer, .{
-                .x = cmd.rect.x + 8.0,
+                .x = menu_rect.x + 8.0,
                 .y = cur_y + rh * 0.5,
-                .w = @max(0.0, cmd.rect.w - 16.0),
+                .w = @max(0.0, menu_rect.w - 16.0),
                 .h = 1.0,
-            }, theme.border);
+            }, mulAlpha(theme.border, alpha));
             cur_y += rh;
             continue;
         }
         const item_rect = Rect{
-            .x = cmd.rect.x + 2.0,
+            .x = menu_rect.x + 2.0,
             .y = cur_y,
-            .w = @max(0.0, cmd.rect.w - 4.0),
+            .w = @max(0.0, menu_rect.w - 4.0),
             .h = rh,
         };
         const is_enabled = cmd.enabled[i];
         const is_sel = (cmd.selected_idx != null and cmd.selected_idx.? == i);
         const is_hov = is_enabled and (cmd.hovered_idx != null and cmd.hovered_idx.? == i);
         if (is_sel) {
-            drawFilledRect(renderer, item_rect, theme.accent);
+            drawFilledRect(renderer, item_rect, mulAlpha(theme.accent, alpha));
         } else if (is_hov) {
-            drawFilledRect(renderer, item_rect, theme.surface_hover);
+            drawFilledRect(renderer, item_rect, mulAlpha(theme.surface_hover, alpha));
         }
         const fg = if (!is_enabled)
-            Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.55 }
+            Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.55 * alpha }
         else if (is_sel)
-            theme.text_on_accent
+            mulAlpha(theme.text_on_accent, alpha)
         else
-            theme.text_primary;
+            mulAlpha(theme.text_primary, alpha);
         const py = item_rect.y + (item_rect.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
         const sc_str = cmd.shortcutSlice(i);
         var label_max_w = @max(0.0, item_rect.w - 16.0);
@@ -816,7 +866,7 @@ pub fn renderPopupMenu(
             const shortcut_w = atlas.measureWidth(.caption, sc_str);
             const sc_fg = if (is_sel) theme.text_on_accent else theme.text_muted;
             const shortcut_y = item_rect.y + (item_rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
-            renderer.pushText(atlas, .caption, item_rect.x + item_rect.w - 8.0 - shortcut_w, shortcut_y, sc_str, sc_fg.r, sc_fg.g, sc_fg.b, if (is_enabled) 0.85 else 0.45);
+            renderer.pushText(atlas, .caption, item_rect.x + item_rect.w - 8.0 - shortcut_w, shortcut_y, sc_str, sc_fg.r, sc_fg.g, sc_fg.b, (if (is_enabled) @as(f32, 0.85) else 0.45) * alpha);
             label_max_w = @max(0.0, label_max_w - shortcut_w - 12.0);
         }
         renderer.pushTextEllipsis(atlas, .body, item_rect.x + 8.0, py, label_max_w, cmd.itemSlice(i), fg.r, fg.g, fg.b, fg.a);
@@ -837,11 +887,14 @@ pub fn renderModalTree(
     elapsed_time: f32,
     blink_time: f32,
     active_preedit: []const u8,
+    pose: Pose2D,
 ) void {
     if (tree.modal_root_idx == ui_tree.null_node) return;
+    const alpha = std.math.clamp(pose.alpha, 0.0, 1.0);
+    if (alpha <= 0.001) return;
     renderer.resetScissor();
-    drawFilledRect(renderer, .{ .x = 0.0, .y = 0.0, .w = logical_w, .h = logical_h }, Color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.48 });
-    renderNode(tree, tree.modal_root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit);
+    drawFilledRect(renderer, .{ .x = 0.0, .y = 0.0, .w = logical_w, .h = logical_h }, Color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.48 * alpha });
+    renderNode(tree, tree.modal_root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit, pose.dx, pose.dy);
 }
 
 pub fn renderTooltip(
@@ -852,8 +905,11 @@ pub fn renderTooltip(
     logical_w: f32,
     logical_h: f32,
     dpi_scale: f32,
+    pose: Pose2D,
 ) void {
     if (!cmd.active or cmd.len == 0) return;
+    const alpha = std.math.clamp(pose.alpha, 0.0, 1.0);
+    if (alpha <= 0.001) return;
 
     renderer.resetScissor();
     const text = cmd.slice();
@@ -869,9 +925,9 @@ pub fn renderTooltip(
     if (x + box_w > logical_w - 6.0) x = @max(6.0, logical_w - box_w - 6.0);
     if (y + box_h > logical_h - 6.0) y = @max(6.0, cmd.anchor_y - box_h - 8.0);
 
-    const rect = Rect{ .x = x, .y = y, .w = box_w, .h = box_h };
-    drawFilledRect(renderer, rect, theme.panel_bg);
-    drawRectOutline(renderer, rect, theme.border);
+    const rect = applyPoseToRect(.{ .x = x, .y = y, .w = box_w, .h = box_h }, pose);
+    drawFilledRect(renderer, rect, mulAlpha(theme.panel_bg, alpha));
+    drawRectOutline(renderer, rect, mulAlpha(theme.border, alpha));
 
     const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((rect.x + 2.0) * dpi_scale))));
     const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((rect.y + 1.0) * dpi_scale))));
@@ -880,7 +936,7 @@ pub fn renderTooltip(
     renderer.pushScissor(.{ .x = sc_x, .y = sc_y, .w = sc_w, .h = sc_h });
 
     const ty = rect.y + (rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
-    renderer.pushText(atlas, .caption, rect.x + pad_x, ty, text, theme.text_primary.r, theme.text_primary.g, theme.text_primary.b, 1.0);
+    renderer.pushText(atlas, .caption, rect.x + pad_x, ty, text, theme.text_primary.r, theme.text_primary.g, theme.text_primary.b, alpha);
     renderer.popScissor();
 }
 
@@ -892,28 +948,66 @@ pub fn renderToasts(
     logical_w: f32,
     logical_h: f32,
     dpi_scale: f32,
-) void {
+    engine: motion.MotionEngine,
+) bool {
     renderer.resetScissor();
     const pad_x: f32 = 12.0;
     const toast_h: f32 = 30.0;
     const gap: f32 = 8.0;
     const margin: f32 = 14.0;
     const max_w = @max(80.0, logical_w - margin * 2.0);
+    const exit_dur = engine.defaultDuration(.toast, .exit);
     var cur_bottom = logical_h - margin;
+    var has_active_motion = false;
 
     for (queue.items[0..queue.count]) |it| {
         if (!it.active or it.len == 0) continue;
-        const alpha = std.math.clamp(it.remaining / 0.3, 0.0, 1.0);
         const text = it.slice();
         const text_w = atlas.measureWidth(.body, text);
         const box_w = @min(max_w, @max(120.0, text_w + pad_x * 2.0 + 6.0));
-        const rect = Rect{
+        const base_rect = Rect{
             .x = logical_w - margin - box_w,
             .y = cur_bottom - toast_h,
             .w = box_w,
             .h = toast_h,
         };
-        if (rect.y < margin) break;
+        if (base_rect.y < margin) break;
+
+        const enter_elapsed = @max(0.0, it.duration - it.remaining);
+        const enter_pose = engine.evalPose(.{
+            .role = .toast,
+            .phase = .enter,
+            .elapsed = enter_elapsed,
+            .size_w = box_w,
+            .size_h = toast_h,
+        });
+        var pose = enter_pose;
+        if (!enter_pose.done) has_active_motion = true;
+
+        const eff_exit_dur = @min(exit_dur, it.duration * 0.5);
+        if (eff_exit_dur > 0.0 and it.remaining < eff_exit_dur) {
+            const exit_pose = engine.evalPose(.{
+                .role = .toast,
+                .phase = .exit,
+                .elapsed = @max(0.0, eff_exit_dur - it.remaining),
+                .duration = eff_exit_dur,
+                .size_w = box_w,
+                .size_h = toast_h,
+            });
+            pose.dx += exit_pose.dx;
+            pose.dy += exit_pose.dy;
+            pose.scale_x *= exit_pose.scale_x;
+            pose.scale_y *= exit_pose.scale_y;
+            pose.alpha *= exit_pose.alpha;
+            if (!exit_pose.done) has_active_motion = true;
+        }
+
+        const alpha = std.math.clamp(pose.alpha, 0.0, 1.0);
+        if (alpha <= 0.001) {
+            cur_bottom = base_rect.y - gap;
+            continue;
+        }
+        const rect = applyPoseToRect(base_rect, pose);
 
         const bg = Color{ .r = theme.panel_bg.r, .g = theme.panel_bg.g, .b = theme.panel_bg.b, .a = 0.96 * alpha };
         const border = Color{ .r = theme.border.r, .g = theme.border.g, .b = theme.border.b, .a = alpha };
@@ -934,8 +1028,9 @@ pub fn renderToasts(
         renderer.pushTextEllipsis(atlas, .body, rect.x + pad_x, ty, @max(0.0, rect.w - pad_x * 2.0), text, theme.text_primary.r, theme.text_primary.g, theme.text_primary.b, alpha);
         renderer.popScissor();
 
-        cur_bottom = rect.y - gap;
+        cur_bottom = base_rect.y - gap;
     }
+    return has_active_motion;
 }
 
 pub fn renderPerfOverlay(

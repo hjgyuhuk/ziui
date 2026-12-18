@@ -276,6 +276,12 @@ fn textInputInternal(
         node.cursor_pos = @intCast(@min(cursor, std.math.maxInt(u16)));
         node.sel_anchor = @intCast(@min(anchor, std.math.maxInt(u16)));
         node.spec.focused = is_focused;
+        const focus_target: f32 = if (is_focused) 1.0 else 0.0;
+        if (!node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+            node.scroll_y = focus_target;
+        } else {
+            node.scroll_y = ctx.approachMicro(.focus, node.scroll_y, focus_target);
+        }
 
         const preedit = if (is_focused) ctx.input.preeditSlice() else "";
         const pre_w = if (preedit.len > 0) ctx.measureStyleText(.body, preedit) else 0.0;

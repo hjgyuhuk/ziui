@@ -196,6 +196,13 @@ pub fn select(ctx: *UiContext, label_with_salt: []const u8, items: []const []con
                 }
             }
         }
+
+        const focus_target: f32 = if (node.spec.checked) 1.0 else 0.0;
+        if (!node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+            node.scroll_y = focus_target;
+        } else {
+            node.scroll_y = ctx.approachMicro(.focus, node.scroll_y, focus_target);
+        }
     }
 
     ctx.tree.syncValueCache(idx, items[active_idx.*], .body, ctx, UiContext.measureStyleText);
@@ -335,14 +342,8 @@ pub fn beginMenu(ctx: *UiContext, label_with_salt: []const u8, items: []const Me
         if (hovered_trigger and (ctx.active_key == 0 or ctx.active_key == node.key)) {
             ctx.hot_key = node.key;
         }
-        const rate = 1.0 - @exp(-18.0 * ctx.dt);
         const hover_target: f32 = if (hovered_trigger) 1.0 else 0.0;
-        node.hover_t = ui.lerp(node.hover_t, hover_target, rate);
-        if (@abs(node.hover_t - hover_target) < 0.005) {
-            node.hover_t = hover_target;
-        } else {
-            ctx.has_active_anim = true;
-        }
+        node.hover_t = ctx.approachMicro(.hover, node.hover_t, hover_target);
 
         if (items.len > 0) {
             if (same_bar_open and ctx.open_popup_key != node.key and hovered_trigger) {

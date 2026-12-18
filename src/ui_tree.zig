@@ -162,6 +162,8 @@ pub const UiNode = struct {
     cursor_pos: u16 = 0,
     sel_anchor: u16 = 0,
     scroll_x: f32 = 0.0,
+    /// Shared per-node scalar: scroll offset for scrollable containers, drag anchor for horizontal splitters,
+    /// and 0..1 micro-motion state (`toggle` / `focus`) for leaf controls (`toggle`, `checkbox`, `radio`, `text_input`, `select_box`).
     scroll_y: f32 = 0.0,
     content_h: f32 = 0.0,
     cached_caret_w: f32 = 0.0,

@@ -88,6 +88,7 @@ Exported directly from `ziui`:
 | `Color` | `{ r: f32, g: f32, b: f32, a: f32 = 1.0 }` | Constructors: `Color.fromHex(u24, alpha)`, `Color.fromHsv(h, s, v)`, `Color.mix(a, b, t)` |
 | `Theme` | Semantic palette struct | Constructors: `Theme.dark()`, `Theme.light()`, `Theme.forMode(mode)`, `theme.toneColor(tone)` |
 | `UiStrings` | Zero-allocation `[]const u8` string table | Stored on `ctx.strings`; override to localize built-in placeholders and diagnostics labels |
+| `MotionEngine` | Zero-allocation VTable (`approach`, `evalPose`, `defaultDuration`) | Hot-swappable on `ctx.motion` (`ziui.motion.basic`, `ziui.motion.wp`, `ziui.motion.none`, `BasicConfig.engine()`, `WpConfig.engine()`, or custom backend) |
 | `Signal` | `{ hovered, pressed, released, clicked, dragging: bool }` | Returned by `interactWithNode` |
 | `FrameStats` | Tree & cache telemetry struct | Returned by `ctx.stats()` |
 | `PerfStats` | `{ fps, frame_ms, fb_w, fb_h, dpi_scale, active_nodes, free_nodes, quads, batches, text_cache_hit_pct, atlas_glyphs, atlas_usage_pct }` | Returned by `ctx.perfStats()` |
@@ -139,6 +140,8 @@ pub const ContainerOpts = struct {
 | `toggleThemeMode` | `fn (*Context) ThemeMode` | Toggles between `.dark` and `.light` and returns the new mode. |
 | `setLocale` | `fn (*Context, locale: []const u8) void` | Sets BCP-47 font locale (e.g. `"en"`, `"zh-CN"`, `"zh-TW"`, `"ja"`), updates CoreText/Fontconfig language fallback, clears the glyph atlas, invalidates text caches, and triggers a redraw. |
 | `locale` | `fn (*const Context) []const u8` | Returns the active locale tag set via `setLocale()`. |
+| `approachMicro` | `fn (*Context, role: MicroRole, cur: f32, target: f32) f32` | Steps a continuous micro-interaction (`hover`/`press`/`focus`/`scroll_thumb`/`toggle`) through `ctx.motion` and marks `has_active_anim = true` until converged. |
+| `evalMotion` | `fn (*Context, req: PoseRequest) Pose2D` | Evaluates a discrete 2D enter/exit/stagger pose (`toast`/`popup`/`modal`/`tooltip`/`panel`/`list_item`) through `ctx.motion` and marks `has_active_anim = true` until `pose.done`. |
 | `beginDisabled` | `fn (*Context, disabled: bool) void` | Opens a nested disabled scope (up to depth 16). Disabled widgets render dimmed and ignore interaction. |
 | `endDisabled` | `fn (*Context) void` | Closes the current `beginDisabled()` scope. |
 | `isDisabled` | `fn (*const Context) bool` | Returns `true` if inside an active disabled scope. |

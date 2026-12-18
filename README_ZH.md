@@ -1,6 +1,6 @@
 # ziui
 
-[English](README.md) | 中文 | [API 参考文档](doc/API.md)
+[English](README.md) | 中文 | [API 参考文档](doc/API.md) | [动效协议规范](doc/MOTION.md)
 
 基于 Zig `0.17.1` 与 `sokol-zig` 构建的轻量级 GUI 库，采用 **即时模式 API + 持久缓存保留树** 架构（受 Ryan Fleury / RAD Debugger 启发）。
 
@@ -26,6 +26,8 @@
   - 容器与布局：`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`windowTitleBar`（CSD 回退）、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
   - 展示、导航与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`spinner`、`badge`、`banner` / `dismissibleBanner`、`navItem` / `navItemWithBadge`、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
   - 交互与菜单：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（支持 `↑`/`↓` + `Enter`）、`beginMenuBar` / `endMenuBar` / `beginMenu`、`menuButton`、`contextMenu`、`textInput` / `textInputWithPlaceholder` / `searchInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
+- **可插拔 2D 动效协议**（`src/motion/`，[doc/MOTION.md](doc/MOTION.md)）
+  - 基于 Client ↔ Protocol ↔ Compositor 分层与零分配 `MotionEngine` VTable（`approach`、`evalPose`、`defaultDuration`）；通过 `ctx.motion` 一键热插拔（内置 `ziui.motion.basic`、`ziui.motion.wp` Metro 后端、`ziui.motion.none`、`BasicConfig`/`WpConfig` 或自定义后端），零 `UiNode`/Shader 侵入
 - **跟随系统深浅主题**：`setupResources()` 启动时自动跟随系统外观（macOS Dark/Light），并支持通过 `ctx.setThemeMode()` / `ctx.toggleThemeMode()` 随时切换
 
 ## 平台支持
@@ -50,6 +52,7 @@
 │   ├── input.zig                # InputState、统一 Event 适配与 UTF-8 编辑
 │   ├── font_atlas.zig           # 共享 R8 多字号动态图集（DPI 与多语言感知）
 │   ├── widgets/                 # 控件目录（layout / display / controls / select / text_input）
+│   ├── motion/                  # 2D 动效协议与内置后端（basic / wp / none）
 │   ├── font_backend/            # macOS / Linux / Windows 字体后端
 │   └── platform/                # 统一窗口层（sokol_app / Linux 原生 Wayland）、IME、文件对话框
 └── examples/

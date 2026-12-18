@@ -10,8 +10,10 @@ pub const font_atlas = @import("font_atlas.zig");
 pub const font_backend = @import("font_backend/backend.zig");
 pub const platform = @import("platform/platform.zig");
 pub const window = @import("platform/window.zig");
+pub const motion = @import("motion/motion.zig");
 
 pub const Context = ui.UiContext;
+pub const MotionEngine = motion.MotionEngine;
 pub const Event = window.Event;
 pub const EventType = window.EventType;
 pub const KeyCode = window.KeyCode;
@@ -61,4 +63,5 @@ test {
     _ = ui_tree;
     _ = renderer2d;
     _ = font_atlas;
+    _ = motion;
 }

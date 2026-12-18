@@ -18,6 +18,17 @@ pub fn button(ctx: *UiContext, label_with_salt: []const u8, selected: bool) bool
     return ctx.interactWithNode(idx, null).clicked;
 }
 
+fn stepBinaryTransition(ctx: *UiContext, idx: ui_tree.NodeIdx, on: bool) void {
+    if (idx == ui_tree.null_node) return;
+    var node = &ctx.tree.nodes[idx];
+    const target: f32 = if (on) 1.0 else 0.0;
+    if (!node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+        node.scroll_y = target;
+    } else {
+        node.scroll_y = ctx.approachMicro(.toggle, node.scroll_y, target);
+    }
+}
+
 pub fn toggle(ctx: *UiContext, label_with_salt: []const u8, value: *bool) bool {
     const idx = ctx.tree.acquireNode(label_with_salt, .{
         .kind = .toggle,
@@ -27,12 +38,13 @@ pub fn toggle(ctx: *UiContext, label_with_salt: []const u8, value: *bool) bool {
         .checked = value.*,
     });
     ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
-    if (ctx.interactWithNode(idx, null).clicked) {
+    const clicked = ctx.interactWithNode(idx, null).clicked;
+    if (clicked) {
         value.* = !value.*;
         if (idx != ui_tree.null_node) ctx.tree.nodes[idx].spec.checked = value.*;
-        return true;
     }
-    return false;
+    stepBinaryTransition(ctx, idx, value.*);
+    return clicked;
 }
 
 pub fn checkbox(ctx: *UiContext, label_with_salt: []const u8, checked: *bool) bool {
@@ -44,12 +56,13 @@ pub fn checkbox(ctx: *UiContext, label_with_salt: []const u8, checked: *bool) bo
         .checked = checked.*,
     });
     ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
-    if (ctx.interactWithNode(idx, null).clicked) {
+    const clicked = ctx.interactWithNode(idx, null).clicked;
+    if (clicked) {
         checked.* = !checked.*;
         if (idx != ui_tree.null_node) ctx.tree.nodes[idx].spec.checked = checked.*;
-        return true;
     }
-    return false;
+    stepBinaryTransition(ctx, idx, checked.*);
+    return clicked;
 }
 
 pub fn radio(ctx: *UiContext, label_with_salt: []const u8, selected: bool) bool {
@@ -61,7 +74,10 @@ pub fn radio(ctx: *UiContext, label_with_salt: []const u8, selected: bool) bool 
         .selected = selected,
     });
     ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
-    return ctx.interactWithNode(idx, null).clicked;
+    const clicked = ctx.interactWithNode(idx, null).clicked;
+    if (clicked) ctx.has_active_anim = true;
+    stepBinaryTransition(ctx, idx, selected);
+    return clicked;
 }
 
 pub fn tabs(ctx: *UiContext, id: []const u8, labels: []const []const u8, active_idx: *usize) bool {

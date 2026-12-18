@@ -10,6 +10,7 @@ const ui_render = @import("ui_render.zig");
 const font_atlas = @import("font_atlas.zig");
 const renderer2d = @import("renderer2d.zig");
 const platform = @import("platform/platform.zig");
+const motion_mod = @import("motion/motion.zig");
 
 pub const widgets = struct {
     pub const layout = @import("widgets/layout.zig");
@@ -50,6 +51,7 @@ pub const UiContext = struct {
     theme_mode: ThemeMode = .dark,
     theme: Theme = Theme.dark(),
     strings: UiStrings = .{},
+    motion: motion_mod.MotionEngine = motion_mod.basic,
     input: InputState = .{},
     tree: ui_tree.UiTree = .{},
 
@@ -96,10 +98,13 @@ pub const UiContext = struct {
     modal_active_prev_frame: bool = false,
     modal_active_this_frame: bool = false,
     modal_dismissed_this_frame: bool = false,
+    modal_open_time: f32 = 0.0,
     in_modal: bool = false,
 
     // Single active Popup/Overlay layer (blocks underlying widgets & draws on top)
     open_popup_key: u64 = 0,
+    prev_popup_key: u64 = 0,
+    popup_open_time: f32 = 0.0,
     open_menu_bar_key: u64 = 0,
     open_menu_bar_node: ui_tree.NodeIdx = ui_tree.null_node,
     in_menu_bar: bool = false,
@@ -112,6 +117,9 @@ pub const UiContext = struct {
     popup_dismissed_this_frame: bool = false,
     popup_menu: widgets.select.PopupMenuCmd = .{},
     tooltip_cmd: widgets.display.TooltipCmd = .{},
+    tooltip_open_time: f32 = 0.0,
+    tooltip_prev_active: bool = false,
+    tooltip_prev_hash: u64 = 0,
     toasts: widgets.display.ToastQueue = .{},
 
     overlays: [8]OverlayTextCmd = @splat(.{}),
@@ -157,6 +165,26 @@ pub const UiContext = struct {
 
     pub fn locale(self: *const UiContext) []const u8 {
         return self.font_atlas.localeSlice();
+    }
+
+    /// Steps a continuous micro-interaction value via `self.motion`, snapping on convergence
+    /// and marking `has_active_anim = true` while still converging.
+    pub fn approachMicro(self: *UiContext, role: motion_mod.MicroRole, cur: f32, target: f32) f32 {
+        const next = self.motion.approach(role, cur, target, self.dt);
+        if (@abs(next - target) < 0.005) {
+            return target;
+        }
+        self.has_active_anim = true;
+        return next;
+    }
+
+    /// Evaluates a discrete 2D pose via `self.motion` and marks `has_active_anim = true` until `pose.done`.
+    pub fn evalMotion(self: *UiContext, req: motion_mod.PoseRequest) motion_mod.Pose2D {
+        const pose = self.motion.evalPose(req);
+        if (!pose.done) {
+            self.has_active_anim = true;
+        }
+        return pose;
     }
 
     pub fn measureStyleText(self: *UiContext, text_style: TextStyle, text: []const u8) f32 {
@@ -235,8 +263,9 @@ pub const UiContext = struct {
 
     /// Runs layout -> auto-prune -> builds 2D draw batches -> draws overlays on top -> uploads GPU buffers.
     pub fn endFrame(self: *UiContext) void {
-        if (self.input.mouse_pressed and !self.focus_claimed_this_frame) {
+        if (self.input.mouse_pressed and !self.focus_claimed_this_frame and self.focused_key != 0) {
             self.focused_key = 0;
+            self.has_active_anim = true;
         }
 
         // Tab / Shift+Tab focus cycling across active text inputs (skipped while IME is composing)
@@ -279,7 +308,37 @@ pub const UiContext = struct {
         for (self.overlays[0..self.overlay_count]) |ov| {
             self.renderer.pushText(&self.font_atlas, ui_render.slotForStyle(ov.text_style), ov.x, ov.y, ov.buf[0..ov.len], ov.color.r, ov.color.g, ov.color.b, ov.color.a);
         }
+        // Track transient enter timestamps for modal, popup, and tooltip motion poses
+        if (self.modal_active_this_frame and !self.modal_active_prev_frame) {
+            self.modal_open_time = self.elapsed_time;
+        }
+        if (self.open_popup_key != self.prev_popup_key) {
+            if (self.open_popup_key != 0) {
+                self.popup_open_time = self.elapsed_time;
+            }
+            self.prev_popup_key = self.open_popup_key;
+        }
+        if (self.tooltip_cmd.active and self.tooltip_cmd.len > 0) {
+            const tip_hash = ui_tree.hashBytes(0xCBF29CE484222325, self.tooltip_cmd.slice());
+            if (!self.tooltip_prev_active or tip_hash != self.tooltip_prev_hash) {
+                self.tooltip_open_time = self.elapsed_time;
+            }
+            self.tooltip_prev_active = true;
+            self.tooltip_prev_hash = tip_hash;
+        } else {
+            self.tooltip_prev_active = false;
+            self.tooltip_prev_hash = 0;
+        }
+
         if (self.tree.modal_root_idx != ui_tree.null_node) {
+            const mnode = &self.tree.nodes[self.tree.modal_root_idx];
+            const modal_pose = self.evalMotion(.{
+                .role = .modal,
+                .phase = .enter,
+                .elapsed = @max(0.0, self.elapsed_time - self.modal_open_time),
+                .size_w = mnode.rect.w,
+                .size_h = mnode.rect.h,
+            });
             ui_render.renderModalTree(
                 &self.tree,
                 &self.theme,
@@ -291,24 +350,39 @@ pub const UiContext = struct {
                 self.elapsed_time,
                 self.blink_time,
                 self.input.preeditSlice(),
+                modal_pose,
             );
         }
         if (self.popup_menu.active) {
-            ui_render.renderPopupMenu(&self.popup_menu, &self.theme, &self.font_atlas, &self.renderer, self.dpi_scale);
+            const popup_pose = self.evalMotion(.{
+                .role = .popup,
+                .phase = .enter,
+                .elapsed = @max(0.0, self.elapsed_time - self.popup_open_time),
+                .size_w = self.popup_menu.rect.w,
+                .size_h = self.popup_menu.rect.h,
+            });
+            ui_render.renderPopupMenu(&self.popup_menu, &self.theme, &self.font_atlas, &self.renderer, self.dpi_scale, popup_pose);
         } else {
             if (self.open_popup_key != 0 and !self.popup_opened_this_frame) {
                 self.open_popup_key = 0;
+                self.prev_popup_key = 0;
                 self.open_menu_bar_key = 0;
                 self.open_menu_bar_node = ui_tree.null_node;
                 self.popup_rect = .{};
                 self.popup_kb_idx = null;
             }
             if (self.tooltip_cmd.active) {
-                ui_render.renderTooltip(&self.tooltip_cmd, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
+                const tooltip_pose = self.evalMotion(.{
+                    .role = .tooltip,
+                    .phase = .enter,
+                    .elapsed = @max(0.0, self.elapsed_time - self.tooltip_open_time),
+                });
+                ui_render.renderTooltip(&self.tooltip_cmd, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale, tooltip_pose);
             }
         }
         if (self.toasts.hasActive()) {
-            ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale);
+            const toast_anim = ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale, self.motion);
+            if (toast_anim) self.has_active_anim = true;
         }
         if (self.perf_overlay_active) {
             ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.strings, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.top_chrome_h);
@@ -533,21 +607,14 @@ pub const UiContext = struct {
         const dragging = is_active and self.input.mouse_down;
         const clicked = is_active and self.input.mouse_released and hovered;
 
-        const rate = 1.0 - @exp(-18.0 * self.dt);
+        const hover_role: motion_mod.MicroRole = if (node.spec.kind == .container and node.spec.clip_scroll)
+            .scroll_thumb
+        else
+            .hover;
         const hover_target: f32 = if (hovered or dragging) 1.0 else 0.0;
         const active_target: f32 = if (dragging) 1.0 else 0.0;
-        node.hover_t = lerp(node.hover_t, hover_target, rate);
-        node.active_t = lerp(node.active_t, active_target, rate);
-        if (@abs(node.hover_t - hover_target) < 0.005) {
-            node.hover_t = hover_target;
-        } else {
-            self.has_active_anim = true;
-        }
-        if (@abs(node.active_t - active_target) < 0.005) {
-            node.active_t = active_target;
-        } else {
-            self.has_active_anim = true;
-        }
+        node.hover_t = self.approachMicro(hover_role, node.hover_t, hover_target);
+        node.active_t = self.approachMicro(.press, node.active_t, active_target);
 
         return .{
             .hovered = hovered,

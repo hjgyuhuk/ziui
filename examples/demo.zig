@@ -108,10 +108,18 @@ fn tr(lang: Lang, key: TextKey) []const u8 {
     };
 }
 
+const wp_slow_cfg: ziui.motion.WpConfig = .{ .speed_scale = 0.25 };
+
 fn applyLanguage(lang: Lang) void {
     app_state.lang = lang;
     app_state.ui_ctx.strings = lang.uiStrings();
     app_state.ui_ctx.setLocale(lang.localeTag());
+}
+
+fn setSidebarOpen(open: bool) void {
+    if (app_state.sidebar_open == open) return;
+    app_state.sidebar_open = open;
+    app_state.sidebar_toggle_time = app_state.ui_ctx.elapsed_time;
 }
 
 const AppState = struct {
@@ -122,6 +130,7 @@ const AppState = struct {
 
     sidebar_width: f32 = 300.0,
     sidebar_open: bool = true,
+    sidebar_toggle_time: f32 = -10.0,
     lang: Lang = .en,
     active_tab: usize = 0,
     shape_idx: usize = 3,
@@ -225,13 +234,6 @@ fn frame() void {
     const top_bar_h: f32 = csd_h + menu_bar_h;
     const panel_w = std.math.clamp(app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
     const splitter_w: f32 = 6.0;
-    const left_offset: f32 = if (app_state.sidebar_open) panel_w + splitter_w else 0.0;
-    const canvas_rect = ziui.Rect{
-        .x = left_offset,
-        .y = top_bar_h,
-        .w = @max(0.0, logical_w - left_offset),
-        .h = @max(0.0, logical_h - top_bar_h),
-    };
 
     const bg = app_state.ui_ctx.theme.canvas_bg;
     app_state.pass_action.colors[0].clear_value = .{ .r = bg.r, .g = bg.g, .b = bg.b, .a = 1.0 };
@@ -243,9 +245,26 @@ fn frame() void {
     app_state.ui_ctx.beginColumn("app_shell", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
     _ = app_state.ui_ctx.windowTitleBar("csd_titlebar", "ziui Demo");
     buildMenuBar(&app_state.ui_ctx);
+
+    const sidebar_pose = app_state.ui_ctx.evalMotion(.{
+        .role = .panel,
+        .phase = if (app_state.sidebar_open) .enter else .exit,
+        .elapsed = @max(0.0, app_state.ui_ctx.elapsed_time - app_state.sidebar_toggle_time),
+        .size_w = panel_w,
+    });
+    const anim_panel_w = @round(panel_w * std.math.clamp(sidebar_pose.alpha, 0.0, 1.0));
+    const show_sidebar = anim_panel_w >= 8.0;
+    const left_offset: f32 = if (show_sidebar) anim_panel_w + splitter_w else 0.0;
+    const canvas_rect = ziui.Rect{
+        .x = left_offset,
+        .y = top_bar_h,
+        .w = @max(0.0, logical_w - left_offset),
+        .h = @max(0.0, logical_h - top_bar_h),
+    };
+
     app_state.ui_ctx.beginRow("workspace_row", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
-    if (app_state.sidebar_open) {
-        buildSidebar(&app_state.ui_ctx, panel_w, logical_w);
+    if (show_sidebar) {
+        buildSidebar(&app_state.ui_ctx, anim_panel_w, logical_w);
     }
     app_state.ui_ctx.endContainer(); // workspace_row
     app_state.ui_ctx.endContainer(); // app_shell
@@ -383,7 +402,7 @@ fn buildMenuBar(ctx: *ziui.Context) void {
     ctx.beginRow("top_bar", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .pixels = 28.0 } });
     ctx.beginRow("hamburger_box", .{ .size_x = .{ .pixels = 32.0 }, .size_y = .{ .pixels = 28.0 } });
     if (ctx.button("≡##sidebar_toggle", !app_state.sidebar_open)) {
-        app_state.sidebar_open = !app_state.sidebar_open;
+        setSidebarOpen(!app_state.sidebar_open);
     }
     ctx.tooltip(if (app_state.sidebar_open) "Collapse Sidebar" else "Expand Sidebar");
     ctx.endContainer();
@@ -435,19 +454,19 @@ fn buildMenuBar(ctx: *ziui.Context) void {
     };
     if (ctx.beginMenu(tr(app_state.lang, .menu_view), &view_items)) |picked| {
         switch (picked) {
-            0 => app_state.sidebar_open = !app_state.sidebar_open,
+            0 => setSidebarOpen(!app_state.sidebar_open),
             1 => _ = ctx.toggleThemeMode(),
             2 => app_state.check_debug = !app_state.check_debug,
             4 => {
-                app_state.sidebar_open = true;
+                setSidebarOpen(true);
                 app_state.active_tab = 0;
             },
             5 => {
-                app_state.sidebar_open = true;
+                setSidebarOpen(true);
                 app_state.active_tab = 1;
             },
             6 => {
-                app_state.sidebar_open = true;
+                setSidebarOpen(true);
                 app_state.active_tab = 2;
             },
             else => {},
@@ -464,6 +483,35 @@ fn buildMenuBar(ctx: *ziui.Context) void {
             0 => applyLanguage(.en),
             1 => applyLanguage(.zh_cn),
             2 => applyLanguage(.ja),
+            else => {},
+        }
+    }
+
+    const motion_items = [_]ziui.MenuItem{
+        .{ .label = "Basic (1.0x)" },
+        .{ .label = "WP / Metro (1.0x)" },
+        .{ .label = "WP / Metro (0.25x Slow)" },
+        .{ .separator = true },
+        .{ .label = "None (Reduced Motion)" },
+    };
+    if (ctx.beginMenu("Motion##mb_motion", &motion_items)) |picked| {
+        switch (picked) {
+            0 => {
+                ctx.motion = ziui.motion.basic;
+                ctx.showToast("Motion: Basic (1.0x)", .neutral, 2.0);
+            },
+            1 => {
+                ctx.motion = ziui.motion.wp;
+                ctx.showToast("Motion: WP / Metro (1.0x)", .accent, 2.0);
+            },
+            2 => {
+                ctx.motion = wp_slow_cfg.engine();
+                ctx.showToast("Motion: WP / Metro (0.25x Slow-Mo)", .warning, 2.5);
+            },
+            4 => {
+                ctx.motion = ziui.motion.none;
+                ctx.showToast("Motion: None (Reduced Motion)", .neutral, 2.0);
+            },
             else => {},
         }
     }
