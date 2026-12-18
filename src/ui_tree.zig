@@ -79,6 +79,10 @@ pub const WidgetKind = enum {
     wrapped_text,
     tree_node,
     table_header_cell,
+    menu_bar_item,
+    spinner,
+    banner,
+    nav_item,
 };
 
 pub const Tone = enum {
@@ -125,6 +129,10 @@ pub const NodeSpec = struct {
     has_children: bool = false,
     indent_px: f32 = 0.0,
     sort_dir: i8 = 0, // -1 = desc, 0 = none, 1 = asc
+    compact_input: bool = false,
+    show_clear_btn: bool = false,
+    clear_hovered: bool = false,
+    has_dropdown: bool = false,
     tone: Tone = .neutral,
     fraction: f32 = 0.0,
 };
@@ -174,12 +182,19 @@ pub const UiNode = struct {
     value_len: u16 = 0,
     value_buf: [max_value_bytes]u8 = undefined,
 
+    placeholder_len: u8 = 0,
+    placeholder_buf: [max_label_bytes]u8 = undefined,
+
     pub fn textSlice(self: *const UiNode) []const u8 {
         return self.text_buf[0..self.text_len];
     }
 
     pub fn valueSlice(self: *const UiNode) []const u8 {
         return self.value_buf[0..self.value_len];
+    }
+
+    pub fn placeholderSlice(self: *const UiNode) []const u8 {
+        return self.placeholder_buf[0..self.placeholder_len];
     }
 
     pub fn hasLayoutFromPrevFrame(self: *const UiNode, current_frame: u64) bool {
@@ -533,8 +548,9 @@ pub const UiTree = struct {
         if (node.first_child == null_node) {
             const intrinsic_w: f32 = switch (node.spec.kind) {
                 .badge => node.cached_text_w + 16.0,
-                .button => node.cached_text_w + @max(node.spec.padding * 2.0, 16.0),
+                .button => node.cached_text_w + @max(node.spec.padding * 2.0, 16.0) + (if (node.spec.has_dropdown) @as(f32, 14.0) else 0.0),
                 .label => node.cached_text_w + node.spec.padding * 2.0,
+                .menu_bar_item => node.cached_text_w + 18.0,
                 else => 0.0,
             };
             const intrinsic_h: f32 = switch (node.spec.kind) {
@@ -544,6 +560,17 @@ pub const UiTree = struct {
                     node.valueSlice(),
                     @max(16.0, constrained_w),
                 ),
+                .banner => blk: {
+                    const right_pad: f32 = if (node.spec.show_clear_btn) 32.0 else 10.0;
+                    const text_w = @max(16.0, constrained_w - 12.0 - right_pad);
+                    const wrapped_h = measure_wrapped_h_fn(
+                        measure_ctx,
+                        node.spec.text_style,
+                        node.valueSlice(),
+                        text_w,
+                    );
+                    break :blk @max(32.0, wrapped_h + 16.0);
+                },
                 else => 0.0,
             };
             node.measured_w = switch (node.spec.size_x) {

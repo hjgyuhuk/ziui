@@ -6,6 +6,7 @@ const ui_tree = @import("../ui_tree.zig");
 const input = @import("../input.zig");
 
 const UiContext = ui.UiContext;
+const Rect = ui_tree.Rect;
 const SizeSpec = ui_tree.SizeSpec;
 const TextStyle = ui_tree.TextStyle;
 const Tone = ui_tree.Tone;
@@ -428,6 +429,17 @@ pub fn progressBar(ctx: *UiContext, id: []const u8, fraction: f32) void {
     });
 }
 
+/// Indeterminate rotating activity indicator. Marks `ctx.has_active_anim = true` while visible.
+pub fn spinner(ctx: *UiContext, id: []const u8, size_px: f32) void {
+    const s = @max(10.0, size_px);
+    _ = ctx.tree.acquireNode(id, .{
+        .kind = .spinner,
+        .size_x = .{ .pixels = s },
+        .size_y = .{ .pixels = s },
+    });
+    ctx.has_active_anim = true;
+}
+
 pub fn badge(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
     const idx = ctx.tree.acquireNode(id_with_salt, .{
         .kind = .badge,
@@ -437,6 +449,95 @@ pub fn badge(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: 
         .tone = tone,
     });
     ctx.tree.syncTextCache(idx, text, .caption, ctx, UiContext.measureStyleText);
+}
+
+/// Inline status banner with wrapped text and semantic tone styling.
+pub fn banner(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
+    _ = bannerInternal(ctx, id_with_salt, text, tone, false);
+}
+
+/// Dismissible inline status banner; returns `true` when its close button is clicked.
+pub fn dismissibleBanner(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) bool {
+    return bannerInternal(ctx, id_with_salt, text, tone, true);
+}
+
+fn bannerInternal(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone, dismissible: bool) bool {
+    const idx = ctx.tree.acquireNode(id_with_salt, .{
+        .kind = .banner,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .fit,
+        .text_style = .body,
+        .tone = tone,
+        .show_clear_btn = dismissible,
+    });
+    if (idx == ui_tree.null_node) return false;
+
+    var node = &ctx.tree.nodes[idx];
+    const copy_len = input.clampToUtf8Boundary(text, ui_tree.max_value_bytes);
+    @memcpy(node.value_buf[0..copy_len], text[0..copy_len]);
+    node.value_len = @intCast(copy_len);
+
+    if (!dismissible) return false;
+
+    if (node.spec.disabled) {
+        node.spec.clear_hovered = false;
+        if (ctx.active_key == node.key) {
+            ctx.active_key = 0;
+        }
+        return false;
+    }
+
+    if (!node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) return false;
+
+    const blocked_by_modal = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame or ctx.modal_dismissed_this_frame) and !ctx.in_modal;
+    const blocked_by_popup = ctx.open_popup_key != 0 or ctx.popup_dismissed_this_frame;
+    const close_rect = Rect{
+        .x = node.rect.x + node.rect.w - 26.0,
+        .y = node.rect.y + 6.0,
+        .w = 20.0,
+        .h = 20.0,
+    };
+    const close_hit = close_rect.intersect(ctx.currentHitClip());
+    const hovered = !blocked_by_modal and !blocked_by_popup and !close_hit.isEmpty() and
+        close_hit.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y);
+
+    if (hovered and (ctx.active_key == 0 or ctx.active_key == node.key)) {
+        node.spec.clear_hovered = true;
+        ctx.hot_key = node.key;
+    }
+    if (hovered and ctx.input.mouse_pressed) {
+        ctx.active_key = node.key;
+    }
+    if (ctx.active_key == node.key and ctx.input.mouse_released and hovered) {
+        return true;
+    }
+    return false;
+}
+
+/// Sidebar navigation item; returns `true` when clicked.
+pub fn navItem(ctx: *UiContext, label_with_salt: []const u8, active: bool) bool {
+    return navItemWithBadge(ctx, label_with_salt, "", active);
+}
+
+/// Sidebar navigation item with an optional right-aligned badge; returns `true` when clicked.
+pub fn navItemWithBadge(ctx: *UiContext, label_with_salt: []const u8, badge_text: []const u8, active: bool) bool {
+    const idx = ctx.tree.acquireNode(label_with_salt, .{
+        .kind = .nav_item,
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 30.0 },
+        .text_style = .body,
+        .selected = active,
+    });
+    ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
+    if (badge_text.len > 0) {
+        ctx.tree.syncValueCache(idx, badge_text, .caption, ctx, UiContext.measureStyleText);
+    } else if (idx != ui_tree.null_node) {
+        var node = &ctx.tree.nodes[idx];
+        node.value_len = 0;
+        node.cached_value_w = 0.0;
+        node.value_hash = 0;
+    }
+    return ctx.interactWithNode(idx, null).clicked;
 }
 
 /// Embedded RGBA8 texture widget (for thumbnails, icons, or custom previews).

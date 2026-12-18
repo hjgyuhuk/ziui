@@ -76,6 +76,8 @@ pub fn select(ctx: *UiContext, label_with_salt: []const u8, items: []const []con
                 ctx.popup_rect = .{};
             } else {
                 ctx.open_popup_key = node.key;
+                ctx.open_menu_bar_key = 0;
+                ctx.open_menu_bar_node = ui_tree.null_node;
                 ctx.popup_opened_this_frame = true;
                 ctx.popup_kb_idx = active_idx.*;
             }
@@ -218,6 +220,8 @@ pub fn contextMenu(ctx: *UiContext, id: []const u8, items: []const MenuItem) ?us
             const visible = target.rect.intersect(ctx.currentHitClip());
             if (!visible.isEmpty() and visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
                 ctx.open_popup_key = menu_key;
+                ctx.open_menu_bar_key = 0;
+                ctx.open_menu_bar_node = ui_tree.null_node;
                 ctx.popup_opened_this_frame = true;
                 ctx.popup_dismissed_this_frame = false;
                 ctx.popup_anchor_x = ctx.input.mouse_x;
@@ -231,45 +235,17 @@ pub fn contextMenu(ctx: *UiContext, id: []const u8, items: []const MenuItem) ?us
     const count = @min(items.len, max_popup_items);
     const item_h: f32 = 26.0;
     const pad_v: f32 = 4.0;
-    var menu_h: f32 = pad_v * 2.0;
-    var max_label_w: f32 = 88.0;
-    var max_shortcut_w: f32 = 0.0;
-    for (0..count) |i| {
-        const it = items[i];
-        menu_h += if (it.separator) separator_h else item_h;
-        if (!it.separator) {
-            max_label_w = @max(max_label_w, ctx.measureStyleText(.body, it.label));
-            if (it.shortcut.len > 0) {
-                max_shortcut_w = @max(max_shortcut_w, ctx.measureStyleText(.caption, it.shortcut));
-            }
-        }
-    }
-    const shortcut_gap: f32 = if (max_shortcut_w > 0.0) 20.0 else 0.0;
-    const menu_w = std.math.clamp(max_label_w + shortcut_gap + max_shortcut_w + 24.0, 132.0, @max(132.0, ctx.logical_w - 16.0));
+    const menu_size = measureMenuSize(ctx, items, count, item_h, pad_v);
 
     var menu_x = ctx.popup_anchor_x;
     var menu_y = ctx.popup_anchor_y;
-    if (menu_x + menu_w > ctx.logical_w - 6.0) menu_x = @max(6.0, ctx.logical_w - menu_w - 6.0);
-    if (menu_y + menu_h > ctx.logical_h - 6.0) menu_y = @max(6.0, ctx.logical_h - menu_h - 6.0);
+    if (menu_x + menu_size.w > ctx.logical_w - 6.0) menu_x = @max(6.0, ctx.logical_w - menu_size.w - 6.0);
+    if (menu_y + menu_size.h > ctx.logical_h - 6.0) menu_y = @max(6.0, ctx.logical_h - menu_size.h - 6.0);
 
-    const menu_rect = Rect{ .x = menu_x, .y = menu_y, .w = menu_w, .h = menu_h };
+    const menu_rect = Rect{ .x = menu_x, .y = menu_y, .w = menu_size.w, .h = menu_size.h };
     ctx.popup_rect = menu_rect;
 
-    var hovered_item: ?usize = null;
-    if (menu_rect.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y)) {
-        var cur_y = menu_rect.y + pad_v;
-        for (0..count) |i| {
-            const it = items[i];
-            const rh = if (it.separator) separator_h else item_h;
-            if (ctx.input.mouse_y >= cur_y and ctx.input.mouse_y < cur_y + rh) {
-                if (!it.separator and it.enabled) {
-                    hovered_item = i;
-                }
-                break;
-            }
-            cur_y += rh;
-        }
-    }
+    const hovered_item = hitTestMenuItem(items, count, menu_rect, item_h, pad_v, ctx.input.mouse_x, ctx.input.mouse_y);
 
     var picked_out: ?usize = null;
     if (!ctx.popup_opened_this_frame and (ctx.input.mouse_pressed or ctx.input.right_mouse_pressed)) {
@@ -292,27 +268,407 @@ pub fn contextMenu(ctx: *UiContext, id: []const u8, items: []const MenuItem) ?us
     }
 
     if (ctx.open_popup_key == menu_key) {
-        var cmd = &ctx.popup_menu;
-        cmd.active = true;
-        cmd.rect = menu_rect;
-        cmd.item_h = item_h;
-        cmd.item_count = count;
-        cmd.selected_idx = null;
-        cmd.hovered_idx = hovered_item;
-        for (0..count) |i| {
-            const it = items[i];
-            const ln = input.clampToUtf8Boundary(it.label, max_item_bytes);
-            @memcpy(cmd.items[i][0..ln], it.label[0..ln]);
-            cmd.item_lens[i] = @intCast(ln);
-
-            const sn = input.clampToUtf8Boundary(it.shortcut, max_shortcut_bytes);
-            @memcpy(cmd.shortcuts[i][0..sn], it.shortcut[0..sn]);
-            cmd.shortcut_lens[i] = @intCast(sn);
-
-            cmd.enabled[i] = it.enabled;
-            cmd.separators[i] = it.separator;
-        }
+        populatePopupMenuCmd(&ctx.popup_menu, items, count, menu_rect, item_h, hovered_item);
     }
 
     return picked_out;
+}
+
+/// Begins a horizontal desktop-style menu bar container. Must be paired with `endMenuBar`.
+pub fn beginMenuBar(ctx: *UiContext, id: []const u8) void {
+    ctx.beginRow(id, .{
+        .size_x = .{ .grow = 1.0 },
+        .size_y = .{ .pixels = 28.0 },
+        .padding = 2.0,
+        .gap = 2.0,
+        .draw_surface_bg = true,
+        .draw_border = true,
+    });
+    const bar_idx = ctx.tree.currentParent();
+    ctx.in_menu_bar = true;
+    ctx.menu_bar_key = if (bar_idx != ui_tree.null_node) ctx.tree.nodes[bar_idx].key else 0;
+}
+
+/// Ends the current menu bar container started by `beginMenuBar`.
+pub fn endMenuBar(ctx: *UiContext) void {
+    ctx.in_menu_bar = false;
+    ctx.menu_bar_key = 0;
+    ctx.endContainer();
+}
+
+/// Menu bar trigger item with dropdown popup menu and hover-switch support across sibling menus.
+/// Returns the activated item index, or `null` otherwise.
+pub fn beginMenu(ctx: *UiContext, label_with_salt: []const u8, items: []const MenuItem) ?usize {
+    const idx = ctx.tree.acquireNode(label_with_salt, .{
+        .kind = .menu_bar_item,
+        .size_x = .fit,
+        .size_y = .{ .pixels = 24.0 },
+        .text_style = .body,
+    });
+    ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
+    if (idx == ui_tree.null_node) return null;
+
+    const node = &ctx.tree.nodes[idx];
+    const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame or ctx.modal_dismissed_this_frame) and !ctx.in_modal;
+    const can_hit = node.hasLayoutFromPrevFrame(ctx.tree.frame_idx);
+    const same_bar_open = ctx.in_menu_bar and ctx.menu_bar_key != 0 and ctx.open_menu_bar_key == ctx.menu_bar_key and ctx.open_popup_key != 0;
+    const blocked_by_foreign_popup = ctx.popup_dismissed_this_frame or
+        (ctx.open_popup_key != 0 and ctx.open_popup_key != node.key and !same_bar_open);
+    const clipped_hit = node.rect.intersect(ctx.currentHitClip());
+    const inside_open_popup = ctx.isPointInsideOpenPopup(ctx.input.mouse_x, ctx.input.mouse_y);
+    const hovered_trigger = can_hit and !node.spec.disabled and !modal_blocked and !blocked_by_foreign_popup and
+        !inside_open_popup and !clipped_hit.isEmpty() and clipped_hit.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y);
+
+    if (node.spec.disabled) {
+        if (ctx.active_key == node.key) ctx.active_key = 0;
+        node.hover_t = 0.0;
+        node.active_t = 0.0;
+        if (ctx.open_popup_key == node.key) {
+            ctx.open_popup_key = 0;
+            ctx.open_menu_bar_key = 0;
+            ctx.open_menu_bar_node = ui_tree.null_node;
+            ctx.popup_rect = .{};
+            ctx.popup_kb_idx = null;
+        }
+    } else {
+        if (hovered_trigger and (ctx.active_key == 0 or ctx.active_key == node.key)) {
+            ctx.hot_key = node.key;
+        }
+        const rate = 1.0 - @exp(-18.0 * ctx.dt);
+        const hover_target: f32 = if (hovered_trigger) 1.0 else 0.0;
+        node.hover_t = ui.lerp(node.hover_t, hover_target, rate);
+        if (@abs(node.hover_t - hover_target) < 0.005) {
+            node.hover_t = hover_target;
+        } else {
+            ctx.has_active_anim = true;
+        }
+
+        if (items.len > 0) {
+            if (same_bar_open and ctx.open_popup_key != node.key and hovered_trigger) {
+                // Clear previously highlighted sibling trigger on same-frame hover-switch
+                if (ctx.open_menu_bar_node != ui_tree.null_node and ctx.open_menu_bar_node != idx and ctx.tree.nodes[ctx.open_menu_bar_node].alive) {
+                    ctx.tree.nodes[ctx.open_menu_bar_node].spec.checked = false;
+                }
+                ctx.open_popup_key = node.key;
+                ctx.open_menu_bar_node = idx;
+                ctx.popup_opened_this_frame = true;
+                ctx.popup_kb_idx = null;
+                ctx.has_active_anim = true;
+            } else if (hovered_trigger and ctx.input.mouse_pressed) {
+                if (ctx.open_popup_key == node.key) {
+                    ctx.open_popup_key = 0;
+                    ctx.open_menu_bar_key = 0;
+                    ctx.open_menu_bar_node = ui_tree.null_node;
+                    ctx.popup_rect = .{};
+                    ctx.popup_kb_idx = null;
+                    ctx.popup_dismissed_this_frame = true;
+                } else {
+                    if (ctx.open_menu_bar_node != ui_tree.null_node and ctx.open_menu_bar_node != idx and ctx.tree.nodes[ctx.open_menu_bar_node].alive) {
+                        ctx.tree.nodes[ctx.open_menu_bar_node].spec.checked = false;
+                    }
+                    ctx.open_popup_key = node.key;
+                    ctx.open_menu_bar_key = ctx.menu_bar_key;
+                    ctx.open_menu_bar_node = idx;
+                    ctx.popup_opened_this_frame = true;
+                    ctx.popup_kb_idx = null;
+                }
+            }
+        }
+    }
+
+    var picked_out: ?usize = null;
+    if (!node.spec.disabled and !modal_blocked and items.len > 0 and ctx.open_popup_key == node.key and can_hit) {
+        const count = @min(items.len, max_popup_items);
+        const item_h: f32 = 26.0;
+        const pad_v: f32 = 4.0;
+        const menu_size = measureMenuSize(ctx, items, count, item_h, pad_v);
+
+        var menu_x = @max(0.0, node.rect.x);
+        var menu_y = node.rect.y + node.rect.h + 2.0;
+        if (menu_x + menu_size.w > ctx.logical_w - 6.0) menu_x = @max(6.0, ctx.logical_w - menu_size.w - 6.0);
+        if (menu_y + menu_size.h > ctx.logical_h - 6.0) menu_y = @max(6.0, ctx.logical_h - menu_size.h - 6.0);
+
+        const menu_rect = Rect{ .x = menu_x, .y = menu_y, .w = menu_size.w, .h = menu_size.h };
+        ctx.popup_rect = menu_rect;
+
+        const mouse_hovered = hitTestMenuItem(items, count, menu_rect, item_h, pad_v, ctx.input.mouse_x, ctx.input.mouse_y);
+        if (mouse_hovered) |row| {
+            if (@abs(ctx.input.mouseDeltaX()) > 0.5 or @abs(ctx.input.mouseDeltaY()) > 0.5) {
+                ctx.popup_kb_idx = row;
+            }
+        }
+
+        if (ctx.input.down_pressed) {
+            ctx.popup_kb_idx = stepMenuItem(items, count, ctx.popup_kb_idx, 1);
+        } else if (ctx.input.up_pressed) {
+            ctx.popup_kb_idx = stepMenuItem(items, count, ctx.popup_kb_idx, -1);
+        }
+
+        if (!ctx.popup_opened_this_frame and ctx.input.enter_pressed) {
+            if (ctx.popup_kb_idx) |kb| {
+                if (kb < count and !items[kb].separator and items[kb].enabled) {
+                    picked_out = kb;
+                    ctx.open_popup_key = 0;
+                    ctx.open_menu_bar_key = 0;
+                    ctx.open_menu_bar_node = ui_tree.null_node;
+                    ctx.popup_rect = .{};
+                    ctx.popup_kb_idx = null;
+                    ctx.popup_dismissed_this_frame = true;
+                }
+            }
+        }
+
+        if (!ctx.popup_opened_this_frame and (ctx.input.mouse_pressed or ctx.input.right_mouse_pressed)) {
+            if (ctx.input.mouse_pressed and mouse_hovered != null) {
+                picked_out = mouse_hovered;
+                ctx.open_popup_key = 0;
+                ctx.open_menu_bar_key = 0;
+                ctx.open_menu_bar_node = ui_tree.null_node;
+                ctx.popup_rect = .{};
+                ctx.popup_kb_idx = null;
+                ctx.popup_dismissed_this_frame = true;
+            } else if (!menu_rect.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y) and !hovered_trigger) {
+                ctx.open_popup_key = 0;
+                ctx.open_menu_bar_key = 0;
+                ctx.open_menu_bar_node = ui_tree.null_node;
+                ctx.popup_rect = .{};
+                ctx.popup_kb_idx = null;
+                ctx.popup_dismissed_this_frame = true;
+            }
+        }
+
+        if (ctx.input.escape_pressed) {
+            ctx.open_popup_key = 0;
+            ctx.open_menu_bar_key = 0;
+            ctx.open_menu_bar_node = ui_tree.null_node;
+            ctx.popup_rect = .{};
+            ctx.popup_kb_idx = null;
+            ctx.popup_dismissed_this_frame = true;
+        }
+
+        if (ctx.open_popup_key == node.key) {
+            const kb_hovered: ?usize = if (ctx.popup_kb_idx) |kb|
+                (if (kb < count and !items[kb].separator and items[kb].enabled) kb else null)
+            else
+                null;
+            populatePopupMenuCmd(&ctx.popup_menu, items, count, menu_rect, item_h, mouse_hovered orelse kb_hovered);
+        }
+    }
+
+    node.spec.checked = (ctx.open_popup_key == node.key);
+    return picked_out;
+}
+
+/// Button that opens a dropdown action menu below (or above when space is limited).
+/// Returns the activated item index, or `null` otherwise.
+pub fn menuButton(ctx: *UiContext, label_with_salt: []const u8, items: []const MenuItem) ?usize {
+    const idx = ctx.tree.acquireNode(label_with_salt, .{
+        .kind = .button,
+        .size_x = .fit,
+        .size_y = .{ .pixels = 28.0 },
+        .text_style = .body,
+        .has_dropdown = true,
+    });
+    ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
+    if (idx == ui_tree.null_node) return null;
+
+    const node = &ctx.tree.nodes[idx];
+    const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame or ctx.modal_dismissed_this_frame) and !ctx.in_modal;
+    const was_open = (ctx.open_popup_key == node.key);
+    const sig = ctx.interactWithNode(idx, null);
+
+    if (node.spec.disabled) {
+        if (ctx.open_popup_key == node.key) {
+            ctx.open_popup_key = 0;
+            ctx.open_menu_bar_key = 0;
+            ctx.open_menu_bar_node = ui_tree.null_node;
+            ctx.popup_rect = .{};
+            ctx.popup_kb_idx = null;
+        }
+    } else if (sig.clicked and items.len > 0) {
+        if (was_open) {
+            ctx.open_popup_key = 0;
+            ctx.open_menu_bar_key = 0;
+            ctx.open_menu_bar_node = ui_tree.null_node;
+            ctx.popup_rect = .{};
+            ctx.popup_kb_idx = null;
+            ctx.popup_dismissed_this_frame = true;
+        } else {
+            if (ctx.open_menu_bar_node != ui_tree.null_node and ctx.tree.nodes[ctx.open_menu_bar_node].alive) {
+                ctx.tree.nodes[ctx.open_menu_bar_node].spec.checked = false;
+            }
+            ctx.open_popup_key = node.key;
+            ctx.open_menu_bar_key = 0;
+            ctx.open_menu_bar_node = ui_tree.null_node;
+            ctx.popup_opened_this_frame = true;
+            ctx.popup_kb_idx = null;
+        }
+    }
+
+    var picked_out: ?usize = null;
+    if (!node.spec.disabled and !modal_blocked and items.len > 0 and ctx.open_popup_key == node.key and node.hasLayoutFromPrevFrame(ctx.tree.frame_idx)) {
+        const count = @min(items.len, max_popup_items);
+        const item_h: f32 = 26.0;
+        const pad_v: f32 = 4.0;
+        const menu_size = measureMenuSize(ctx, items, count, item_h, pad_v);
+
+        var menu_x = node.rect.x;
+        const space_below = ctx.logical_h - (node.rect.y + node.rect.h);
+        var menu_y = if (space_below < menu_size.h + 6.0 and node.rect.y >= menu_size.h + 6.0)
+            node.rect.y - menu_size.h - 2.0
+        else
+            node.rect.y + node.rect.h + 2.0;
+        if (menu_x + menu_size.w > ctx.logical_w - 6.0) {
+            menu_x = @max(6.0, ctx.logical_w - menu_size.w - 6.0);
+        }
+        menu_x = @max(6.0, menu_x);
+        menu_y = @max(6.0, menu_y);
+
+        const menu_rect = Rect{ .x = menu_x, .y = menu_y, .w = menu_size.w, .h = menu_size.h };
+        ctx.popup_rect = menu_rect;
+
+        const mouse_hovered = hitTestMenuItem(items, count, menu_rect, item_h, pad_v, ctx.input.mouse_x, ctx.input.mouse_y);
+        if (mouse_hovered) |row| {
+            if (@abs(ctx.input.mouseDeltaX()) > 0.5 or @abs(ctx.input.mouseDeltaY()) > 0.5) {
+                ctx.popup_kb_idx = row;
+            }
+        }
+
+        if (ctx.input.down_pressed) {
+            ctx.popup_kb_idx = stepMenuItem(items, count, ctx.popup_kb_idx, 1);
+        } else if (ctx.input.up_pressed) {
+            ctx.popup_kb_idx = stepMenuItem(items, count, ctx.popup_kb_idx, -1);
+        }
+
+        if (!ctx.popup_opened_this_frame and ctx.input.enter_pressed) {
+            if (ctx.popup_kb_idx) |kb| {
+                if (kb < count and !items[kb].separator and items[kb].enabled) {
+                    picked_out = kb;
+                    ctx.open_popup_key = 0;
+                    ctx.open_menu_bar_key = 0;
+                    ctx.open_menu_bar_node = ui_tree.null_node;
+                    ctx.popup_rect = .{};
+                    ctx.popup_kb_idx = null;
+                    ctx.popup_dismissed_this_frame = true;
+                }
+            }
+        }
+
+        if (!ctx.popup_opened_this_frame and (ctx.input.mouse_pressed or ctx.input.right_mouse_pressed)) {
+            if (ctx.input.mouse_pressed and mouse_hovered != null) {
+                picked_out = mouse_hovered;
+                ctx.open_popup_key = 0;
+                ctx.open_menu_bar_key = 0;
+                ctx.open_menu_bar_node = ui_tree.null_node;
+                ctx.popup_rect = .{};
+                ctx.popup_kb_idx = null;
+                ctx.popup_dismissed_this_frame = true;
+            } else {
+                const trigger_visible = node.rect.intersect(ctx.currentHitClip());
+                const in_trigger = !trigger_visible.isEmpty() and trigger_visible.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y);
+                if (!menu_rect.containsPoint(ctx.input.mouse_x, ctx.input.mouse_y) and !in_trigger) {
+                    ctx.open_popup_key = 0;
+                    ctx.open_menu_bar_key = 0;
+                    ctx.open_menu_bar_node = ui_tree.null_node;
+                    ctx.popup_rect = .{};
+                    ctx.popup_kb_idx = null;
+                    ctx.popup_dismissed_this_frame = true;
+                }
+            }
+        }
+
+        if (ctx.input.escape_pressed) {
+            ctx.open_popup_key = 0;
+            ctx.open_menu_bar_key = 0;
+            ctx.open_menu_bar_node = ui_tree.null_node;
+            ctx.popup_rect = .{};
+            ctx.popup_kb_idx = null;
+            ctx.popup_dismissed_this_frame = true;
+        }
+
+        if (ctx.open_popup_key == node.key) {
+            const kb_hovered: ?usize = if (ctx.popup_kb_idx) |kb|
+                (if (kb < count and !items[kb].separator and items[kb].enabled) kb else null)
+            else
+                null;
+            populatePopupMenuCmd(&ctx.popup_menu, items, count, menu_rect, item_h, mouse_hovered orelse kb_hovered);
+        }
+    }
+
+    node.spec.checked = (ctx.open_popup_key == node.key);
+    return picked_out;
+}
+
+const MenuSize = struct {
+    w: f32,
+    h: f32,
+};
+
+fn measureMenuSize(ctx: *UiContext, items: []const MenuItem, count: usize, item_h: f32, pad_v: f32) MenuSize {
+    var menu_h: f32 = pad_v * 2.0;
+    var max_label_w: f32 = 88.0;
+    var max_shortcut_w: f32 = 0.0;
+    for (0..count) |i| {
+        const it = items[i];
+        menu_h += if (it.separator) separator_h else item_h;
+        if (!it.separator) {
+            max_label_w = @max(max_label_w, ctx.measureStyleText(.body, it.label));
+            if (it.shortcut.len > 0) {
+                max_shortcut_w = @max(max_shortcut_w, ctx.measureStyleText(.caption, it.shortcut));
+            }
+        }
+    }
+    const shortcut_gap: f32 = if (max_shortcut_w > 0.0) 20.0 else 0.0;
+    const menu_w = std.math.clamp(max_label_w + shortcut_gap + max_shortcut_w + 24.0, 132.0, @max(132.0, ctx.logical_w - 16.0));
+    return .{ .w = menu_w, .h = menu_h };
+}
+
+fn hitTestMenuItem(items: []const MenuItem, count: usize, menu_rect: Rect, item_h: f32, pad_v: f32, mouse_x: f32, mouse_y: f32) ?usize {
+    if (!menu_rect.containsPoint(mouse_x, mouse_y)) return null;
+    var cur_y = menu_rect.y + pad_v;
+    for (0..count) |i| {
+        const it = items[i];
+        const rh = if (it.separator) separator_h else item_h;
+        if (mouse_y >= cur_y and mouse_y < cur_y + rh) {
+            return if (!it.separator and it.enabled) i else null;
+        }
+        cur_y += rh;
+    }
+    return null;
+}
+
+fn stepMenuItem(items: []const MenuItem, count: usize, current: ?usize, dir: i32) ?usize {
+    if (count == 0) return null;
+    var idx: usize = if (current) |c| blk: {
+        const clamped = @min(c, count - 1);
+        break :blk if (dir >= 0) (clamped + 1) % count else (if (clamped == 0) count - 1 else clamped - 1);
+    } else (if (dir >= 0) 0 else count - 1);
+
+    for (0..count) |_| {
+        if (!items[idx].separator and items[idx].enabled) return idx;
+        idx = if (dir >= 0) (idx + 1) % count else (if (idx == 0) count - 1 else idx - 1);
+    }
+    return null;
+}
+
+fn populatePopupMenuCmd(cmd: *PopupMenuCmd, items: []const MenuItem, count: usize, menu_rect: Rect, item_h: f32, hovered_idx: ?usize) void {
+    cmd.active = true;
+    cmd.rect = menu_rect;
+    cmd.item_h = item_h;
+    cmd.item_count = count;
+    cmd.selected_idx = null;
+    cmd.hovered_idx = hovered_idx;
+    for (0..count) |i| {
+        const it = items[i];
+        const ln = input.clampToUtf8Boundary(it.label, max_item_bytes);
+        @memcpy(cmd.items[i][0..ln], it.label[0..ln]);
+        cmd.item_lens[i] = @intCast(ln);
+
+        const sn = input.clampToUtf8Boundary(it.shortcut, max_shortcut_bytes);
+        @memcpy(cmd.shortcuts[i][0..sn], it.shortcut[0..sn]);
+        cmd.shortcut_lens[i] = @intCast(sn);
+
+        cmd.enabled[i] = it.enabled;
+        cmd.separators[i] = it.separator;
+    }
 }

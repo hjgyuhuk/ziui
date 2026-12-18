@@ -1,6 +1,18 @@
 const builtin = @import("builtin");
 const sokol = @import("sokol");
 const sapp = sokol.app;
+const linux_portal = @import("linux_portal.zig");
+
+pub const FileFilter = struct {
+    name: []const u8,
+    extensions: []const u8,
+};
+
+pub const FileDialogOpts = struct {
+    title: []const u8 = "",
+    default_name: []const u8 = "",
+    filters: []const FileFilter = &.{},
+};
 
 pub const PollResult = struct {
     commit_len: usize = 0,
@@ -62,6 +74,19 @@ extern fn ziui_macos_ime_has_pending() bool;
 extern fn ziui_macos_set_max_drawables(ns_window_ptr: ?*const anyopaque, count: i32) void;
 extern fn ziui_macos_is_dark_mode() bool;
 extern fn ziui_macos_shutdown() void;
+extern fn ziui_macos_open_file_dialog(
+    title: ?[*:0]const u8,
+    extensions_csv: ?[*:0]const u8,
+    out_buf: [*]u8,
+    out_cap: usize,
+) usize;
+extern fn ziui_macos_save_file_dialog(
+    title: ?[*:0]const u8,
+    default_name: ?[*:0]const u8,
+    extensions_csv: ?[*:0]const u8,
+    out_buf: [*]u8,
+    out_cap: usize,
+) usize;
 
 pub fn isSystemDarkMode() bool {
     if (builtin.os.tag == .macos) {
@@ -138,4 +163,84 @@ pub fn shutdown() void {
     if (builtin.os.tag == .macos) {
         ziui_macos_shutdown();
     }
+}
+
+fn copyUtf8Z(buf: []u8, src: []const u8) ?[*:0]const u8 {
+    if (src.len == 0 or buf.len == 0) return null;
+    var n = @min(src.len, buf.len - 1);
+    while (n > 0 and n < src.len and (src[n] & 0xC0) == 0x80) : (n -= 1) {}
+    if (n == 0) return null;
+    @memcpy(buf[0..n], src[0..n]);
+    buf[n] = 0;
+    return buf[0..n :0].ptr;
+}
+
+fn mergeFilterExtensionsZ(buf: []u8, filters: []const FileFilter) ?[*:0]const u8 {
+    if (filters.len == 0 or buf.len < 2) return null;
+    var pos: usize = 0;
+    for (filters) |filter| {
+        if (filter.extensions.len == 0) continue;
+        if (pos > 0) {
+            if (pos + 1 >= buf.len) break;
+            buf[pos] = ',';
+            pos += 1;
+        }
+        const avail = buf.len - 1 - pos;
+        if (avail == 0) break;
+        const n = @min(filter.extensions.len, avail);
+        @memcpy(buf[pos .. pos + n], filter.extensions[0..n]);
+        pos += n;
+    }
+    if (pos == 0) return null;
+    buf[pos] = 0;
+    return buf[0..pos :0].ptr;
+}
+
+var file_dialog_open: bool = false;
+
+/// Returns `true` while a native modal file dialog is active.
+/// Callers on macOS must return early from `sokol_app` `frame()` / `event()` callbacks while this is `true`,
+/// because `NSOpenPanel`/`NSSavePanel.runModal` pumps the main runloop and can re-enter `frame()`.
+pub fn isFileDialogOpen() bool {
+    return file_dialog_open;
+}
+
+pub fn openFileDialog(out_buf: []u8, opts: FileDialogOpts) ?[]const u8 {
+    if (out_buf.len == 0 or file_dialog_open) return null;
+    file_dialog_open = true;
+    defer file_dialog_open = false;
+
+    if (builtin.os.tag == .macos) {
+        var title_buf: [256]u8 = undefined;
+        var ext_buf: [512]u8 = undefined;
+        const title_z = copyUtf8Z(&title_buf, opts.title);
+        const ext_z = mergeFilterExtensionsZ(&ext_buf, opts.filters);
+        const n = ziui_macos_open_file_dialog(title_z, ext_z, out_buf.ptr, out_buf.len);
+        return if (n > 0 and n <= out_buf.len) out_buf[0..n] else null;
+    }
+    if (builtin.os.tag == .linux) {
+        return linux_portal.openFileDialog(out_buf, opts);
+    }
+    return null;
+}
+
+pub fn saveFileDialog(out_buf: []u8, opts: FileDialogOpts) ?[]const u8 {
+    if (out_buf.len == 0 or file_dialog_open) return null;
+    file_dialog_open = true;
+    defer file_dialog_open = false;
+
+    if (builtin.os.tag == .macos) {
+        var title_buf: [256]u8 = undefined;
+        var name_buf: [256]u8 = undefined;
+        var ext_buf: [512]u8 = undefined;
+        const title_z = copyUtf8Z(&title_buf, opts.title);
+        const name_z = copyUtf8Z(&name_buf, opts.default_name);
+        const ext_z = mergeFilterExtensionsZ(&ext_buf, opts.filters);
+        const n = ziui_macos_save_file_dialog(title_z, name_z, ext_z, out_buf.ptr, out_buf.len);
+        return if (n > 0 and n <= out_buf.len) out_buf[0..n] else null;
+    }
+    if (builtin.os.tag == .linux) {
+        return linux_portal.saveFileDialog(out_buf, opts);
+    }
+    return null;
 }

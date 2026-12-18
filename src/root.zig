@@ -23,6 +23,8 @@ pub const TableColumn = widgets.display.TableColumn;
 pub const TableSort = widgets.display.TableSort;
 pub const PerfStats = widgets.display.PerfStats;
 pub const MenuItem = widgets.select.MenuItem;
+pub const FileFilter = platform.FileFilter;
+pub const FileDialogOpts = platform.FileDialogOpts;
 
 pub const Rect = ui_tree.Rect;
 pub const Axis = ui_tree.Axis;
@@ -39,6 +41,9 @@ pub const formatLabel = style.formatLabel;
 pub const normalizeRange = style.normalizeRange;
 pub const lerp = style.lerp;
 pub const setMaxDrawables = platform.setMaxDrawables;
+pub const openFileDialog = platform.openFileDialog;
+pub const saveFileDialog = platform.saveFileDialog;
+pub const isFileDialogOpen = platform.isFileDialogOpen;
 
 test {
     _ = ui;

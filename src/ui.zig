@@ -97,6 +97,10 @@ pub const UiContext = struct {
 
     // Single active Popup/Overlay layer (blocks underlying widgets & draws on top)
     open_popup_key: u64 = 0,
+    open_menu_bar_key: u64 = 0,
+    open_menu_bar_node: ui_tree.NodeIdx = ui_tree.null_node,
+    in_menu_bar: bool = false,
+    menu_bar_key: u64 = 0,
     popup_rect: Rect = .{},
     popup_anchor_x: f32 = 0.0,
     popup_anchor_y: f32 = 0.0,
@@ -191,6 +195,12 @@ pub const UiContext = struct {
         self.in_modal = false;
         self.popup_opened_this_frame = false;
         self.popup_dismissed_this_frame = false;
+        self.in_menu_bar = false;
+        self.menu_bar_key = 0;
+        if (self.open_popup_key == 0) {
+            self.open_menu_bar_key = 0;
+            self.open_menu_bar_node = ui_tree.null_node;
+        }
         self.popup_menu.active = false;
         self.tooltip_cmd.active = false;
         self.overlay_count = 0;
@@ -241,6 +251,7 @@ pub const UiContext = struct {
             &self.font_atlas,
             &self.renderer,
             self.dpi_scale,
+            self.elapsed_time,
             self.blink_time,
             self.input.preeditSlice(),
         );
@@ -258,6 +269,7 @@ pub const UiContext = struct {
                 self.logical_w,
                 self.logical_h,
                 self.dpi_scale,
+                self.elapsed_time,
                 self.blink_time,
                 self.input.preeditSlice(),
             );
@@ -267,6 +279,8 @@ pub const UiContext = struct {
         } else {
             if (self.open_popup_key != 0 and !self.popup_opened_this_frame) {
                 self.open_popup_key = 0;
+                self.open_menu_bar_key = 0;
+                self.open_menu_bar_node = ui_tree.null_node;
                 self.popup_rect = .{};
                 self.popup_kb_idx = null;
             }
@@ -598,8 +612,23 @@ pub const UiContext = struct {
     pub fn progressBar(self: *UiContext, id: []const u8, fraction: f32) void {
         widgets.display.progressBar(self, id, fraction);
     }
+    pub fn spinner(self: *UiContext, id: []const u8, size_px: f32) void {
+        widgets.display.spinner(self, id, size_px);
+    }
     pub fn badge(self: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
         widgets.display.badge(self, id_with_salt, text, tone);
+    }
+    pub fn banner(self: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) void {
+        widgets.display.banner(self, id_with_salt, text, tone);
+    }
+    pub fn dismissibleBanner(self: *UiContext, id_with_salt: []const u8, text: []const u8, tone: Tone) bool {
+        return widgets.display.dismissibleBanner(self, id_with_salt, text, tone);
+    }
+    pub fn navItem(self: *UiContext, label_with_salt: []const u8, active: bool) bool {
+        return widgets.display.navItem(self, label_with_salt, active);
+    }
+    pub fn navItemWithBadge(self: *UiContext, label_with_salt: []const u8, badge_text: []const u8, active: bool) bool {
+        return widgets.display.navItemWithBadge(self, label_with_salt, badge_text, active);
     }
     pub fn image(self: *UiContext, id: []const u8, view: sg.View, sampler: sg.Sampler, size_x: SizeSpec, size_y: SizeSpec, bordered: bool) void {
         widgets.display.image(self, id, view, sampler, size_x, size_y, bordered);
@@ -647,8 +676,26 @@ pub const UiContext = struct {
     pub fn contextMenu(self: *UiContext, id: []const u8, items: []const widgets.select.MenuItem) ?usize {
         return widgets.select.contextMenu(self, id, items);
     }
+    pub fn beginMenuBar(self: *UiContext, id: []const u8) void {
+        widgets.select.beginMenuBar(self, id);
+    }
+    pub fn endMenuBar(self: *UiContext) void {
+        widgets.select.endMenuBar(self);
+    }
+    pub fn beginMenu(self: *UiContext, label_with_salt: []const u8, items: []const widgets.select.MenuItem) ?usize {
+        return widgets.select.beginMenu(self, label_with_salt, items);
+    }
+    pub fn menuButton(self: *UiContext, label_with_salt: []const u8, items: []const widgets.select.MenuItem) ?usize {
+        return widgets.select.menuButton(self, label_with_salt, items);
+    }
     pub fn textInput(self: *UiContext, label_with_salt: []const u8, buf: []u8, len: *usize) bool {
         return widgets.text_input.textInput(self, label_with_salt, buf, len);
+    }
+    pub fn textInputWithPlaceholder(self: *UiContext, label_with_salt: []const u8, placeholder: []const u8, buf: []u8, len: *usize) bool {
+        return widgets.text_input.textInputWithPlaceholder(self, label_with_salt, placeholder, buf, len);
+    }
+    pub fn searchInput(self: *UiContext, id_with_salt: []const u8, placeholder: []const u8, buf: []u8, len: *usize) bool {
+        return widgets.text_input.searchInput(self, id_with_salt, placeholder, buf, len);
     }
 };
 

@@ -26,11 +26,12 @@ pub fn renderTree(
     atlas: *font_atlas.FontAtlas,
     renderer: *renderer2d.Renderer2D,
     dpi_scale: f32,
+    elapsed_time: f32,
     blink_time: f32,
     preedit: []const u8,
 ) void {
     if (tree.root_idx == ui_tree.null_node) return;
-    renderNode(tree, tree.root_idx, theme, atlas, renderer, dpi_scale, blink_time, preedit);
+    renderNode(tree, tree.root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, preedit);
 }
 
 fn drawFilledRect(renderer: *renderer2d.Renderer2D, rect: Rect, color: Color) void {
@@ -48,6 +49,7 @@ fn renderNode(
     atlas: *font_atlas.FontAtlas,
     renderer: *renderer2d.Renderer2D,
     dpi_scale: f32,
+    elapsed_time: f32,
     blink_time: f32,
     active_preedit: []const u8,
 ) void {
@@ -189,9 +191,10 @@ fn renderNode(
             renderer.pushText(atlas, slot, rect.x + rect.w - node.cached_value_w, py, node.valueSlice(), theme.text_primary.r, theme.text_primary.g, theme.text_primary.b, theme.text_primary.a);
         },
         .button => {
+            const is_highlighted = node.spec.selected or node.spec.checked;
             const base_bg = if (node.spec.disabled)
                 theme.panel_bg
-            else if (node.spec.selected)
+            else if (is_highlighted)
                 Color.mix(theme.accent, theme.accent_hover, node.hover_t)
             else
                 Color.mix(
@@ -202,10 +205,10 @@ fn renderNode(
             const border = if (node.spec.disabled)
                 Color{ .r = theme.border.r, .g = theme.border.g, .b = theme.border.b, .a = 0.55 }
             else
-                Color.mix(theme.border, theme.accent, if (node.spec.selected) 1.0 else node.hover_t);
+                Color.mix(theme.border, theme.accent, if (is_highlighted) 1.0 else node.hover_t);
             const fg = if (node.spec.disabled)
                 Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.5 }
-            else if (node.spec.selected)
+            else if (is_highlighted)
                 theme.text_on_accent
             else
                 theme.text_primary;
@@ -214,9 +217,20 @@ fn renderNode(
             drawRectOutline(renderer, rect, border);
 
             const slot = slotForStyle(node.spec.text_style);
-            const px = rect.x + (rect.w - node.cached_text_w) * 0.5;
+            const text_area_w = if (node.spec.has_dropdown) @max(0.0, rect.w - 14.0) else rect.w;
+            const px = rect.x + (text_area_w - node.cached_text_w) * 0.5;
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
             renderer.pushText(atlas, slot, px, py, node.textSlice(), fg.r, fg.g, fg.b, fg.a);
+
+            if (node.spec.has_dropdown) {
+                const cx = rect.x + rect.w - 10.0;
+                const cy = rect.y + rect.h * 0.5;
+                if (node.spec.checked) {
+                    renderer.pushTriangle(cx - 3.5, cy + 2.0, cx + 3.5, cy + 2.0, cx, cy - 2.5, fg.r, fg.g, fg.b, fg.a);
+                } else {
+                    renderer.pushTriangle(cx - 3.5, cy - 2.0, cx + 3.5, cy - 2.0, cx, cy + 2.5, fg.r, fg.g, fg.b, fg.a);
+                }
+            }
         },
         .tab_item => {
             const bg = Color.mix(theme.panel_bg, theme.surface_hover, node.hover_t);
@@ -356,14 +370,19 @@ fn renderNode(
             }
         },
         .text_input => {
-            renderer.pushText(atlas, .caption, rect.x, rect.y, node.textSlice(), theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, theme.text_muted.a);
+            if (!node.spec.compact_input) {
+                renderer.pushText(atlas, .caption, rect.x, rect.y, node.textSlice(), theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, theme.text_muted.a);
+            }
 
-            const box = Rect{
-                .x = rect.x,
-                .y = rect.y + 18.0,
-                .w = rect.w,
-                .h = 28.0,
-            };
+            const box = if (node.spec.compact_input)
+                rect
+            else
+                Rect{
+                    .x = rect.x,
+                    .y = rect.y + 18.0,
+                    .w = rect.w,
+                    .h = 28.0,
+                };
             const bg = Color.mix(theme.panel_bg, theme.surface, if (node.spec.focused) 1.0 else node.hover_t * 0.5);
             const border = if (node.spec.focused) theme.accent else Color.mix(theme.border, theme.accent, node.hover_t);
             drawFilledRect(renderer, box, bg);
@@ -381,9 +400,10 @@ fn renderNode(
             const pre_w = if (node.spec.focused) node.cached_preedit_w else 0.0;
             const draw_x = box.x + pad_x - node.scroll_x;
 
+            const scissor_pad_r: f32 = if (node.spec.show_clear_btn) 30.0 else 8.0;
             const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((box.x + 4.0) * dpi_scale))));
             const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((box.y + 1.0) * dpi_scale))));
-            const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil((box.w - 8.0) * dpi_scale))));
+            const sc_w: i32 = @max(0, @as(i32, @intFromFloat(@ceil(@max(0.0, box.w - scissor_pad_r) * dpi_scale))));
             const sc_h: i32 = @max(0, @as(i32, @intFromFloat(@ceil((box.h - 2.0) * dpi_scale))));
             renderer.pushScissor(.{ .x = sc_x, .y = sc_y, .w = sc_w, .h = sc_h });
 
@@ -398,7 +418,10 @@ fn renderNode(
             }
 
             if (val.len == 0 and !node.spec.focused and preedit.len == 0) {
-                renderer.pushText(atlas, .body, box.x + pad_x, text_y, "Type here...", theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, 0.7);
+                const ph = node.placeholderSlice();
+                if (ph.len > 0) {
+                    renderer.pushText(atlas, .body, box.x + pad_x, text_y, ph, theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, 0.7);
+                }
             } else if (!node.spec.focused) {
                 renderer.pushText(atlas, .body, draw_x, text_y, val, theme.text_primary.r, theme.text_primary.g, theme.text_primary.b, theme.text_primary.a);
             } else {
@@ -421,7 +444,9 @@ fn renderNode(
             }
 
             if (node.spec.focused and @mod(blink_time, 1.0) < 0.55) {
-                const caret_x = std.math.clamp(draw_x + left_w + pre_w + 0.5, box.x + pad_x, box.x + box.w - 6.0);
+                const caret_min_x = box.x + pad_x;
+                const caret_max_x = @max(caret_min_x, if (node.spec.show_clear_btn) box.x + box.w - 26.0 else box.x + box.w - 6.0);
+                const caret_x = std.math.clamp(draw_x + left_w + pre_w + 0.5, caret_min_x, caret_max_x);
                 drawFilledRect(renderer, .{
                     .x = caret_x,
                     .y = box.y + 6.0,
@@ -431,6 +456,24 @@ fn renderNode(
             }
 
             renderer.popScissor();
+
+            if (node.spec.show_clear_btn and box.w >= 32.0) {
+                const clear_rect = Rect{
+                    .x = box.x + box.w - 24.0,
+                    .y = box.y + 3.0,
+                    .w = 21.0,
+                    .h = box.h - 6.0,
+                };
+                if (node.spec.clear_hovered) {
+                    drawFilledRect(renderer, clear_rect, theme.surface_hover);
+                }
+                const glyph = "×";
+                const gw = atlas.measureWidth(.body, glyph);
+                const gx = clear_rect.x + (clear_rect.w - gw) * 0.5;
+                const gy = clear_rect.y + (clear_rect.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
+                const gc = if (node.spec.clear_hovered) theme.text_primary else theme.text_muted;
+                renderer.pushText(atlas, .body, gx, gy, glyph, gc.r, gc.g, gc.b, gc.a);
+            }
         },
         .badge => {
             const c = theme.toneColor(node.spec.tone);
@@ -502,6 +545,163 @@ fn renderNode(
                 }, theme.accent);
             }
         },
+        .menu_bar_item => {
+            if (node.spec.checked) {
+                drawFilledRect(renderer, rect, theme.accent);
+            } else if (node.hover_t > 0.01) {
+                drawFilledRect(renderer, rect, Color.mix(theme.surface, theme.surface_hover, node.hover_t));
+            }
+            const tc = if (node.spec.checked) theme.text_on_accent else theme.text_primary;
+            const alpha = if (node.spec.disabled) tc.a * 0.45 else tc.a;
+            const px = rect.x + (rect.w - node.cached_text_w) * 0.5;
+            const py = rect.y + (rect.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
+            renderer.pushText(atlas, .body, px, py, node.textSlice(), tc.r, tc.g, tc.b, alpha);
+        },
+        .spinner => {
+            const size = @min(rect.w, rect.h);
+            const cx = rect.x + rect.w * 0.5;
+            const cy = rect.y + rect.h * 0.5;
+            const dot = @max(2.0, @round(size * 0.18));
+            const radius = @max(2.0, (size - dot) * 0.5 - 0.5);
+            const head = @mod(elapsed_time * 1.1, 1.0);
+            const disabled_scale: f32 = if (node.spec.disabled) 0.45 else 1.0;
+
+            const dot_count = 8;
+            for (0..dot_count) |i| {
+                const frac = @as(f32, @floatFromInt(i)) / @as(f32, dot_count);
+                const angle = frac * std.math.tau;
+                const trail = @mod(head - frac, 1.0);
+                const t = 1.0 - trail;
+                const alpha = (0.16 + 0.84 * t * t) * theme.accent.a * disabled_scale;
+                const px = @round(cx + @cos(angle) * radius - dot * 0.5);
+                const py = @round(cy + @sin(angle) * radius - dot * 0.5);
+                drawFilledRect(renderer, .{
+                    .x = px,
+                    .y = py,
+                    .w = dot,
+                    .h = dot,
+                }, .{
+                    .r = theme.accent.r,
+                    .g = theme.accent.g,
+                    .b = theme.accent.b,
+                    .a = alpha,
+                });
+            }
+        },
+        .banner => {
+            const tone_c = theme.toneColor(node.spec.tone);
+            const disabled_scale: f32 = if (node.spec.disabled) 0.45 else 1.0;
+
+            drawFilledRect(renderer, rect, Color.mix(theme.panel_bg, tone_c, 0.14));
+            drawRectOutline(renderer, rect, Color.mix(theme.border, tone_c, 0.45));
+            drawFilledRect(renderer, .{
+                .x = rect.x,
+                .y = rect.y,
+                .w = 3.0,
+                .h = rect.h,
+            }, .{
+                .r = tone_c.r,
+                .g = tone_c.g,
+                .b = tone_c.b,
+                .a = tone_c.a * disabled_scale,
+            });
+
+            const pad_l: f32 = 12.0;
+            const pad_r: f32 = if (node.spec.show_clear_btn) 32.0 else 10.0;
+            const pad_y: f32 = 8.0;
+            const text_w = @max(0.0, rect.w - pad_l - pad_r);
+            const line_h: f32 = 18.0;
+            const top_pad = (line_h - atlas.capHeightLogical(.body)) * 0.5;
+            const text_y = rect.y + pad_y + top_pad - (atlas.ascentLogical(.body) - atlas.capHeightLogical(.body));
+            renderer.pushTextWrapped(
+                atlas,
+                .body,
+                rect.x + pad_l,
+                text_y,
+                text_w,
+                line_h,
+                node.valueSlice(),
+                theme.text_primary.r,
+                theme.text_primary.g,
+                theme.text_primary.b,
+                theme.text_primary.a * disabled_scale,
+            );
+
+            if (node.spec.show_clear_btn) {
+                const close_rect = Rect{
+                    .x = rect.x + rect.w - 26.0,
+                    .y = rect.y + 6.0,
+                    .w = 20.0,
+                    .h = 20.0,
+                };
+                if (node.spec.clear_hovered and !node.spec.disabled) {
+                    drawFilledRect(renderer, close_rect, theme.surface_hover);
+                }
+                const glyph = "×";
+                const gw = atlas.measureWidth(.body, glyph);
+                const gx = close_rect.x + (close_rect.w - gw) * 0.5;
+                const gy = close_rect.y + (close_rect.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
+                const gc = if (node.spec.clear_hovered) theme.text_primary else theme.text_muted;
+                renderer.pushText(atlas, .body, gx, gy, glyph, gc.r, gc.g, gc.b, gc.a * disabled_scale);
+            }
+        },
+        .nav_item => {
+            const disabled_scale: f32 = if (node.spec.disabled) 0.45 else 1.0;
+
+            if (node.spec.selected) {
+                drawFilledRect(renderer, rect, Color.mix(theme.surface, theme.accent, 0.18));
+                drawFilledRect(renderer, .{
+                    .x = rect.x,
+                    .y = rect.y + 4.0,
+                    .w = 3.0,
+                    .h = @max(0.0, rect.h - 8.0),
+                }, .{
+                    .r = theme.accent.r,
+                    .g = theme.accent.g,
+                    .b = theme.accent.b,
+                    .a = theme.accent.a * disabled_scale,
+                });
+            } else if (node.hover_t > 0.01) {
+                drawFilledRect(renderer, rect, .{
+                    .r = theme.surface_hover.r,
+                    .g = theme.surface_hover.g,
+                    .b = theme.surface_hover.b,
+                    .a = theme.surface_hover.a * node.hover_t,
+                });
+            }
+
+            var label_max_w = @max(0.0, rect.w - 20.0);
+            if (node.value_len > 0) {
+                const badge_w = node.cached_value_w + 10.0;
+                const badge_h: f32 = 18.0;
+                const badge_rect = Rect{
+                    .x = rect.x + rect.w - 8.0 - badge_w,
+                    .y = rect.y + (rect.h - badge_h) * 0.5,
+                    .w = badge_w,
+                    .h = badge_h,
+                };
+                const badge_bg = if (node.spec.selected)
+                    Color{ .r = theme.accent.r, .g = theme.accent.g, .b = theme.accent.b, .a = 0.22 }
+                else
+                    theme.surface;
+                drawFilledRect(renderer, badge_rect, badge_bg);
+
+                const badge_fg = if (node.spec.selected) theme.accent else theme.text_muted;
+                const bx = badge_rect.x + (badge_rect.w - node.cached_value_w) * 0.5;
+                const by = badge_rect.y + (badge_rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
+                renderer.pushText(atlas, .caption, bx, by, node.valueSlice(), badge_fg.r, badge_fg.g, badge_fg.b, badge_fg.a * disabled_scale);
+
+                label_max_w = @max(0.0, rect.w - 12.0 - (badge_w + 14.0));
+            }
+
+            const fg = if (node.spec.selected)
+                theme.text_primary
+            else
+                Color.mix(theme.text_muted, theme.text_primary, node.hover_t);
+            const slot = slotForStyle(node.spec.text_style);
+            const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
+            renderer.pushTextEllipsis(atlas, slot, rect.x + 12.0, py, label_max_w, node.textSlice(), fg.r, fg.g, fg.b, fg.a * disabled_scale);
+        },
     }
 
     if (node.spec.disabled) {
@@ -525,7 +725,7 @@ fn renderNode(
 
     var child = node.first_child;
     while (child != ui_tree.null_node) : (child = tree.nodes[child].next_sibling) {
-        renderNode(tree, child, theme, atlas, renderer, dpi_scale, blink_time, active_preedit);
+        renderNode(tree, child, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit);
     }
 
     if (node.spec.clip_scroll) {
@@ -634,13 +834,14 @@ pub fn renderModalTree(
     logical_w: f32,
     logical_h: f32,
     dpi_scale: f32,
+    elapsed_time: f32,
     blink_time: f32,
     active_preedit: []const u8,
 ) void {
     if (tree.modal_root_idx == ui_tree.null_node) return;
     renderer.resetScissor();
     drawFilledRect(renderer, .{ .x = 0.0, .y = 0.0, .w = logical_w, .h = logical_h }, Color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.48 });
-    renderNode(tree, tree.modal_root_idx, theme, atlas, renderer, dpi_scale, blink_time, active_preedit);
+    renderNode(tree, tree.modal_root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit);
 }
 
 pub fn renderTooltip(

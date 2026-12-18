@@ -441,3 +441,95 @@ void ziui_macos_shutdown(void) {
     }
     g_prev_content_view = nil;
 }
+
+static NSArray<NSString *> *parse_extensions_csv(const char *extensions_csv) {
+    if (!extensions_csv || extensions_csv[0] == '\0') return nil;
+    NSString *raw = [NSString stringWithUTF8String:extensions_csv];
+    if (!raw || raw.length == 0) return nil;
+
+    NSArray<NSString *> *parts = [raw componentsSeparatedByString:@","];
+    NSMutableArray<NSString *> *result = [NSMutableArray arrayWithCapacity:parts.count];
+    NSCharacterSet *trim_set = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+
+    for (NSString *part in parts) {
+        NSString *trimmed = [part stringByTrimmingCharactersInSet:trim_set];
+        if ([trimmed hasPrefix:@"*."]) {
+            trimmed = [trimmed substringFromIndex:2];
+        }
+        while ([trimmed hasPrefix:@"."]) {
+            trimmed = [trimmed substringFromIndex:1];
+        }
+        if (trimmed.length == 0) continue;
+        if ([trimmed isEqualToString:@"*"]) return nil;
+        [result addObject:trimmed];
+    }
+    return result.count > 0 ? result : nil;
+}
+
+static void apply_file_panel_options(NSSavePanel *panel, const char *title, const char *extensions_csv) {
+    if (title && title[0] != '\0') {
+        NSString *ns_title = [NSString stringWithUTF8String:title];
+        if (ns_title) {
+            panel.title = ns_title;
+        }
+    }
+    NSArray<NSString *> *exts = parse_extensions_csv(extensions_csv);
+    if (exts && exts.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = exts;
+#pragma clang diagnostic pop
+    }
+}
+
+static size_t run_file_panel_and_copy(NSSavePanel *panel, char *out_buf, size_t out_cap) {
+    if ([panel runModal] != NSModalResponseOK) return 0;
+    NSURL *url = panel.URL;
+    if (!url) return 0;
+    NSString *path = url.path;
+    if (!path) return 0;
+    const char *utf8 = path.UTF8String;
+    if (!utf8) return 0;
+    size_t len = strlen(utf8);
+    if (len == 0 || len > out_cap) return 0;
+    memcpy(out_buf, utf8, len);
+    return len;
+}
+
+size_t ziui_macos_open_file_dialog(
+    const char *title,
+    const char *extensions_csv,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!out_buf || out_cap == 0) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        apply_file_panel_options(panel, title, extensions_csv);
+        return run_file_panel_and_copy(panel, out_buf, out_cap);
+    }
+}
+
+size_t ziui_macos_save_file_dialog(
+    const char *title,
+    const char *default_name,
+    const char *extensions_csv,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!out_buf || out_cap == 0) return 0;
+    @autoreleasepool {
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        if (default_name && default_name[0] != '\0') {
+            NSString *ns_name = [NSString stringWithUTF8String:default_name];
+            if (ns_name) {
+                panel.nameFieldStringValue = ns_name;
+            }
+        }
+        apply_file_panel_options(panel, title, extensions_csv);
+        return run_file_panel_and_copy(panel, out_buf, out_cap);
+    }
+}

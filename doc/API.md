@@ -82,7 +82,9 @@ Exported directly from `ziui`:
 | `TreeNodeResult` | `{ clicked, toggled, double_clicked, right_clicked: bool }` | Returned by `treeNode` |
 | `TableColumn` | `{ label: []const u8, width: SizeSpec }` | Column spec for `tableHeader` and `tableRow` |
 | `TableSort` | `{ column: ?usize = null, ascending: bool = true }` | Sort state mutated by `tableHeader` |
-| `MenuItem` | `{ label: []const u8 = "", shortcut: []const u8 = "", enabled: bool = true, separator: bool = false }` | Item spec for `contextMenu` |
+| `MenuItem` | `{ label: []const u8 = "", shortcut: []const u8 = "", enabled: bool = true, separator: bool = false }` | Item spec for `contextMenu`, `beginMenu`, and `menuButton` |
+| `FileFilter` | `{ name: []const u8, extensions: []const u8 }` | Filter entry for native file dialogs (comma-separated extensions, e.g. `"png,jpg"`) |
+| `FileDialogOpts` | `{ title: []const u8 = "", default_name: []const u8 = "", filters: []const FileFilter = &.{} }` | Options for `openFileDialog` and `saveFileDialog` |
 
 ### `ContainerOpts`
 
@@ -171,7 +173,12 @@ pub const ContainerOpts = struct {
 | `section` | `fn (*Context, title: []const u8) void` | Muted section heading. |
 | `metricRow` | `fn (*Context, label_text: []const u8, value_text: []const u8) void` | Key/value row (left label, right-aligned value). |
 | `progressBar` | `fn (*Context, id: []const u8, fraction: f32) void` | Horizontal progress bar (`fraction` clamped to `[0.0, 1.0]`). |
+| `spinner` | `fn (*Context, id: []const u8, size_px: f32) void` | Indeterminate rotating activity indicator (`size_px` clamped to `>= 10px`). Marks `has_active_anim = true` for `needsRedraw()`. |
 | `badge` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Compact content-fit status pill colored by `tone`. |
+| `banner` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Inline contextual status banner with wrapped UTF-8 text (up to 256 bytes) and left 3px tone accent bar. |
+| `dismissibleBanner` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) bool` | Inline status banner with a top-right `×` dismiss button; returns `true` on click (visibility managed by caller). |
+| `navItem` | `fn (*Context, label_with_salt: []const u8, active: bool) bool` | 30px sidebar navigation row with active accent bar, smooth hover transition, and UTF-8 ellipsis truncation. Returns `true` when clicked. |
+| `navItemWithBadge` | `fn (*Context, label_with_salt: []const u8, badge_text: []const u8, active: bool) bool` | Sidebar navigation row with an optional right-aligned caption badge pill. Returns `true` when clicked. |
 | `image` | `fn (*Context, id: []const u8, view: sg.View, sampler: sg.Sampler, size_x: SizeSpec, size_y: SizeSpec, bordered: bool) void` | Embeds an external `RGBA8` `sokol_gfx` texture view natively inside any layout or scroll container. |
 | `tooltip` | `fn (*Context, text: []const u8) void` | Attaches a floating tooltip to the immediately preceding widget (or closed container/composite widget). Suppressed while dragging or when blocked by popups/modals. |
 | `showToast` | `fn (*Context, text: []const u8, tone: Tone, duration_sec: f32) void` | Pushes a bottom-right auto-dismissing toast notification (up to 3 stacked chronologically, `0.3s` fade-out). |
@@ -195,7 +202,13 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 | `slider` | `fn (*Context, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool` | Draggable float slider over `[min_val, max_val]`. |
 | `select` | `fn (*Context, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool` | Dropdown selector with a top-level popup menu (`↑`/`↓` + `Enter` + click outside to cancel). |
 | `contextMenu` | `fn (*Context, id: []const u8, items: []const MenuItem) ?usize` | Right-click context menu bound to the preceding widget/container; supports shortcuts, separators, and disabled items. Returns clicked item index or `null`. |
-| `textInput` | `fn (*Context, label_with_salt: []const u8, buf: []u8, len: *usize) bool` | Single-line UTF-8 text input with click/drag selection, `Shift` + Arrow/Home/End selection, `Cmd/Ctrl + A/C/V/X` clipboard, `Tab`/`Shift+Tab` focus cycling, horizontal scrolling, and native macOS CJK IME. |
+| `beginMenuBar` | `fn (*Context, id: []const u8) void` | Opens a 28px horizontal top menu bar container. Pair with `endMenuBar()`. |
+| `endMenuBar` | `fn (*Context) void` | Closes the current top menu bar container. |
+| `beginMenu` | `fn (*Context, label_with_salt: []const u8, items: []const MenuItem) ?usize` | Top menu bar trigger backed by `PopupMenuCmd`; supports hover-to-switch across sibling menus, `↑`/`↓`/`Enter`/`Esc`, shortcuts, separators, and disabled items. Returns clicked item index or `null`. |
+| `menuButton` | `fn (*Context, label_with_salt: []const u8, items: []const MenuItem) ?usize` | Content-fit action button with dropdown indicator backed by `PopupMenuCmd`; opens downward (auto-flips upward near window bottom) and supports shortcuts, separators, disabled items, and keyboard nav. Returns clicked item index or `null`. |
+| `textInput` | `fn (*Context, label_with_salt: []const u8, buf: []u8, len: *usize) bool` | Single-line UTF-8 text input (default `"Type here..."` placeholder) with click/drag selection, `Shift` + Arrow/Home/End selection, `Cmd/Ctrl + A/C/V/X` clipboard, `Tab`/`Shift+Tab` focus cycling, horizontal scrolling, and native macOS CJK IME. |
+| `textInputWithPlaceholder` | `fn (*Context, label_with_salt: []const u8, placeholder: []const u8, buf: []u8, len: *usize) bool` | Single-line UTF-8 text input with a custom placeholder string. |
+| `searchInput` | `fn (*Context, id_with_salt: []const u8, placeholder: []const u8, buf: []u8, len: *usize) bool` | Compact 28px single-line search input with custom placeholder (defaults to `"Search..."`) and an inline `×` clear button when non-empty. |
 
 ---
 
@@ -208,6 +221,9 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 | `ziui.lerp` | `fn (a: f32, b: f32, t: f32) f32` | Linear interpolation `a + (b - a) * t`. |
 | `ziui.setMaxDrawables` | `fn (count: i32) void` | On macOS, sets `CAMetalLayer.maximumDrawableCount` (valid `2..3`) to reduce swapchain memory. No-op on other platforms. |
 | `ziui.platform.isSystemDarkMode` | `fn () bool` | Returns `true` when OS dark mode is active on macOS (`true` fallback elsewhere). |
+| `ziui.openFileDialog` | `fn (out_buf: []u8, opts: FileDialogOpts) ?[]const u8` | Opens a native file open dialog (macOS `NSOpenPanel`, Linux `xdg-desktop-portal`, Windows stub returning `null`). Call outside `beginFrame()..endFrame()` (e.g. after `sg.commit()`) and guard `frame()`/`event()` with `ziui.isFileDialogOpen()`. |
+| `ziui.saveFileDialog` | `fn (out_buf: []u8, opts: FileDialogOpts) ?[]const u8` | Opens a native file save dialog (macOS `NSSavePanel`, Linux `xdg-desktop-portal`, Windows stub returning `null`). Call outside `beginFrame()..endFrame()` and guard `frame()`/`event()` with `ziui.isFileDialogOpen()`. |
+| `ziui.isFileDialogOpen` | `fn () bool` | Returns `true` while a native modal file dialog is active; return early from `sokol_app` `frame()`/`event()` callbacks to prevent macOS `runModal` re-entrancy into `sokol_gfx`. |
 
 ---
 

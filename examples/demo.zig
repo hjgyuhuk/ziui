@@ -7,6 +7,12 @@ const slog = ziui.sokol.log;
 
 const canvas = @import("canvas.zig");
 
+const PendingDialog = enum {
+    none,
+    open_file,
+    save_file,
+};
+
 const AppState = struct {
     pass_action: sg.PassAction = .{},
     ui_ctx: ziui.Context = .{},
@@ -14,6 +20,7 @@ const AppState = struct {
     params: canvas.SceneParams = .{},
 
     sidebar_width: f32 = 300.0,
+    sidebar_open: bool = true,
     active_tab: usize = 0,
     shape_idx: usize = 3,
     effect_idx: usize = 0,
@@ -35,8 +42,12 @@ const AppState = struct {
     step_subdiv: i32 = 4,
     seg_mode: usize = 0,
     preset_idx: usize = 1,
+    show_banner: bool = true,
+    pending_dialog: PendingDialog = .none,
 
     // Virtual list, tree, table, splitter, context menu & modal showcase state
+    search_buf: [48]u8 = undefined,
+    search_len: usize = 0,
     list_selected: usize = 2,
     list_action_buf: [64]u8 = undefined,
     list_action_len: usize = 0,
@@ -93,6 +104,8 @@ export fn init() void {
 }
 
 export fn frame() void {
+    if (ziui.isFileDialogOpen()) return;
+
     const dpi = @max(1.0, sapp.dpiScale());
     const fb_w = sapp.width();
     const fb_h = sapp.height();
@@ -105,13 +118,15 @@ export fn frame() void {
         app_state.params.phase += dt * app_state.params.spin_speed;
     }
 
+    const menu_bar_h: f32 = 28.0;
     const panel_w = std.math.clamp(app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
     const splitter_w: f32 = 6.0;
+    const left_offset: f32 = if (app_state.sidebar_open) panel_w + splitter_w else 0.0;
     const canvas_rect = ziui.Rect{
-        .x = panel_w + splitter_w,
-        .y = 0.0,
-        .w = @max(0.0, logical_w - panel_w - splitter_w),
-        .h = logical_h,
+        .x = left_offset,
+        .y = menu_bar_h,
+        .w = @max(0.0, logical_w - left_offset),
+        .h = @max(0.0, logical_h - menu_bar_h),
     };
 
     const bg = app_state.ui_ctx.theme.canvas_bg;
@@ -121,7 +136,15 @@ export fn frame() void {
 
     // 1) Build & upload ziui retained-cache tree across full window
     app_state.ui_ctx.beginFrame(fb_w, fb_h, logical_w, logical_h, dt);
-    buildSidebar(&app_state.ui_ctx, panel_w, logical_w);
+    app_state.ui_ctx.beginColumn("app_shell", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
+    buildMenuBar(&app_state.ui_ctx);
+    app_state.ui_ctx.beginRow("workspace_row", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .grow = 1.0 } });
+    if (app_state.sidebar_open) {
+        buildSidebar(&app_state.ui_ctx, panel_w, logical_w);
+    }
+    app_state.ui_ctx.endContainer(); // workspace_row
+    app_state.ui_ctx.endContainer(); // app_shell
+    buildConfirmModal(&app_state.ui_ctx);
 
     if (app_state.ui_ctx.input.mouse_pressed and
         !app_state.ui_ctx.isPointerCaptured() and
@@ -147,15 +170,186 @@ export fn frame() void {
 
     // 2) Submit sokol-gfx pass (GPU-instanced 3D scene + batched 2D UI)
     const vp_x: i32 = @intFromFloat(@round(canvas_rect.x * dpi));
+    const vp_y: i32 = @intFromFloat(@round(canvas_rect.y * dpi));
     const vp_w: i32 = @max(0, fb_w - vp_x);
+    const vp_h: i32 = @max(0, fb_h - vp_y);
     sg.beginPass(.{
         .action = app_state.pass_action,
         .swapchain = sglue.swapchain(),
     });
-    app_state.scene_stats = app_state.scene.render(vp_x, 0, vp_w, fb_h, app_state.params);
+    app_state.scene_stats = app_state.scene.render(vp_x, vp_y, vp_w, vp_h, app_state.params);
     app_state.ui_ctx.render();
     sg.endPass();
     sg.commit();
+
+    processPendingDialog();
+}
+
+fn writeSnapshotFile(path: []const u8) bool {
+    var path_z: [513]u8 = undefined;
+    if (path.len == 0 or path.len >= path_z.len) return false;
+    @memcpy(path_z[0..path.len], path);
+    path_z[path.len] = 0;
+
+    const fp = std.c.fopen(@ptrCast(&path_z), "wb") orelse return false;
+    defer _ = std.c.fclose(fp);
+
+    const perf = app_state.ui_ctx.perfStats();
+    var content_buf: [512]u8 = undefined;
+    const content = std.fmt.bufPrint(
+        &content_buf,
+        \\ziui Demo Snapshot
+        \\title={s}
+        \\theme={s}
+        \\effect={s}
+        \\shape={s}
+        \\object_count={d:.0}
+        \\spin_speed={d:.2}
+        \\scale={d:.2}
+        \\accent_hue={d:.1}
+        \\fps={d:.1}
+        \\frame_ms={d:.2}
+        \\active_nodes={d}
+        \\quads={d}
+        \\batches={d}
+        \\
+    ,
+        .{
+            app_state.title_buf[0..app_state.title_len],
+            @tagName(app_state.ui_ctx.theme_mode),
+            @tagName(app_state.params.effect),
+            @tagName(app_state.params.shape),
+            app_state.params.object_count,
+            app_state.params.spin_speed,
+            app_state.params.scale,
+            app_state.params.accent_hue,
+            perf.fps,
+            perf.frame_ms,
+            perf.active_nodes,
+            perf.quads,
+            perf.batches,
+        },
+    ) catch return false;
+
+    return std.c.fwrite(content.ptr, 1, content.len, fp) == content.len;
+}
+
+fn processPendingDialog() void {
+    const pending = app_state.pending_dialog;
+    if (pending == .none) return;
+    app_state.pending_dialog = .none;
+
+    var path_buf: [512]u8 = undefined;
+    var toast_buf: [96]u8 = undefined;
+    switch (pending) {
+        .none => {},
+        .open_file => {
+            if (ziui.openFileDialog(&path_buf, .{
+                .title = "Open File",
+                .filters = &.{.{ .name = "Source & Images", .extensions = "zig,png,jpg,txt" }},
+            })) |path| {
+                const name = std.fs.path.basename(path);
+                const msg = ziui.formatLabel(&toast_buf, "Opened: {s}", .{name}, "File selected");
+                app_state.ui_ctx.showToast(msg, .success, 2.8);
+            }
+        },
+        .save_file => {
+            if (ziui.saveFileDialog(&path_buf, .{
+                .title = "Save Snapshot",
+                .default_name = "ziui_snapshot.txt",
+                .filters = &.{.{ .name = "Text", .extensions = "txt" }},
+            })) |path| {
+                const name = std.fs.path.basename(path);
+                if (writeSnapshotFile(path)) {
+                    const msg = ziui.formatLabel(&toast_buf, "Saved: {s}", .{name}, "Snapshot saved");
+                    app_state.ui_ctx.showToast(msg, .success, 2.8);
+                } else {
+                    const msg = ziui.formatLabel(&toast_buf, "Failed to save: {s}", .{name}, "Save failed");
+                    app_state.ui_ctx.showToast(msg, .danger, 3.0);
+                }
+            }
+        },
+    }
+    app_state.ui_ctx.input.mouse_down = false;
+    app_state.dragging_orbit = false;
+}
+
+fn buildMenuBar(ctx: *ziui.Context) void {
+    ctx.beginRow("top_bar", .{ .size_x = .{ .grow = 1.0 }, .size_y = .{ .pixels = 28.0 } });
+    ctx.beginRow("hamburger_box", .{ .size_x = .{ .pixels = 32.0 }, .size_y = .{ .pixels = 28.0 } });
+    if (ctx.button("≡##sidebar_toggle", !app_state.sidebar_open)) {
+        app_state.sidebar_open = !app_state.sidebar_open;
+    }
+    ctx.tooltip(if (app_state.sidebar_open) "Collapse Sidebar" else "Expand Sidebar");
+    ctx.endContainer();
+
+    ctx.beginMenuBar("top_menubar");
+    const file_items = [_]ziui.MenuItem{
+        .{ .label = "Open File...", .shortcut = "Cmd+O" },
+        .{ .label = "Save Snapshot...", .shortcut = "Cmd+S" },
+        .{ .separator = true },
+        .{ .label = "Quit", .shortcut = "Esc" },
+    };
+    if (ctx.beginMenu("File##mb_file", &file_items)) |picked| {
+        switch (picked) {
+            0 => app_state.pending_dialog = .open_file,
+            1 => app_state.pending_dialog = .save_file,
+            3 => sapp.requestQuit(),
+            else => {},
+        }
+    }
+
+    const edit_items = [_]ziui.MenuItem{
+        .{ .label = "Reset Scene", .shortcut = "R" },
+        .{ .label = "Toggle Animation", .shortcut = "Space" },
+        .{ .separator = true },
+        .{ .label = "Toggle Form Lock" },
+    };
+    if (ctx.beginMenu("Edit##mb_edit", &edit_items)) |picked| {
+        switch (picked) {
+            0 => {
+                app_state.params = .{};
+                app_state.shape_idx = 3;
+                app_state.effect_idx = 0;
+                ctx.showToast("Scene reset", .neutral, 2.0);
+            },
+            1 => app_state.params.animate = !app_state.params.animate,
+            3 => app_state.lock_form = !app_state.lock_form,
+            else => {},
+        }
+    }
+
+    const view_items = [_]ziui.MenuItem{
+        .{ .label = "Toggle Sidebar" },
+        .{ .label = "Toggle Dark/Light Theme" },
+        .{ .label = "Toggle Perf HUD" },
+        .{ .separator = true },
+        .{ .label = "Scene Tab" },
+        .{ .label = "Widgets Tab" },
+        .{ .label = "List Tab" },
+    };
+    if (ctx.beginMenu("View##mb_view", &view_items)) |picked| {
+        switch (picked) {
+            0 => app_state.sidebar_open = !app_state.sidebar_open,
+            1 => _ = ctx.toggleThemeMode(),
+            2 => app_state.check_debug = !app_state.check_debug,
+            4 => {
+                app_state.sidebar_open = true;
+                app_state.active_tab = 0;
+            },
+            5 => {
+                app_state.sidebar_open = true;
+                app_state.active_tab = 1;
+            },
+            6 => {
+                app_state.sidebar_open = true;
+                app_state.active_tab = 2;
+            },
+            else => {},
+        }
+    }
+    ctx.endMenuBar();
+    ctx.endContainer();
 }
 
 fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
@@ -175,9 +369,13 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
     }
     ctx.endContainer();
 
-    // Top-level navigation tabs (switching tabs automatically prunes inactive subtree)
-    const tab_names = [_][]const u8{ "Scene", "Widgets", "List" };
-    _ = ctx.tabs("main_tabs", &tab_names, &app_state.active_tab);
+    // Sidebar navigation (switching sections automatically prunes inactive subtree)
+    ctx.beginColumn("sidebar_nav", .{ .size_x = .{ .grow = 1.0 }, .size_y = .fit, .gap = 2.0 });
+    if (ctx.navItem("Scene & 3D Stress##nav_scene", app_state.active_tab == 0)) app_state.active_tab = 0;
+    if (ctx.navItemWithBadge("Widgets##nav_widgets", "New", app_state.active_tab == 1)) app_state.active_tab = 1;
+    if (ctx.navItemWithBadge("Tree & Virtual Table##nav_list", "10K", app_state.active_tab == 2)) app_state.active_tab = 2;
+    ctx.endContainer();
+    ctx.separator("nav_sep");
 
     if (app_state.active_tab == 2) {
         buildListTab(ctx);
@@ -199,7 +397,9 @@ fn buildSidebar(ctx: *ziui.Context, panel_w: f32, logical_w: f32) void {
     ctx.endContainer();
 
     _ = ctx.verticalSplitter("main_splitter", &app_state.sidebar_width, 220.0, @max(220.0, logical_w * 0.6));
+}
 
+fn buildConfirmModal(ctx: *ziui.Context) void {
     // Centered modal dialog (rendered above main UI & canvas)
     if (ctx.beginModal("confirm_modal", "Confirm Action", &app_state.show_modal, 340.0, 184.0)) {
         var msg_buf: [192]u8 = undefined;
@@ -312,10 +512,11 @@ fn buildWidgetsTab(ctx: *ziui.Context) void {
     _ = ctx.toggle("Lock Controls (Disabled)", &app_state.lock_form);
 
     ctx.beginDisabled(app_state.lock_form);
-    _ = ctx.textInput("Subtitle Note", &app_state.note_buf, &app_state.note_len);
+    _ = ctx.textInputWithPlaceholder("Subtitle Note", "Enter optional note...", &app_state.note_buf, &app_state.note_len);
 
-    ctx.section("BADGES");
+    ctx.section("BADGES & SPINNER");
     ctx.beginRow("badge_row", .{ .size_y = .{ .pixels = 20.0 }, .gap = 6.0 });
+    ctx.spinner("status_spinner", 18.0);
     ctx.badge("b_ok", "Ready", .success);
     ctx.badge("b_acc", "Retained", .accent);
     ctx.badge("b_warn", "Beta", .warning);
@@ -344,11 +545,32 @@ fn buildWidgetsTab(ctx: *ziui.Context) void {
     ctx.section("DROPDOWN SELECT (UP/DOWN + ENTER)");
     const presets = [_][]const u8{ "1280 x 720 (HD)", "1920 x 1080 (FHD)", "2560 x 1440 (QHD)", "3840 x 2160 (4K)", "Custom" };
     _ = ctx.select("Resolution Preset", &presets, &app_state.preset_idx);
-    ctx.endDisabled();
 
+    ctx.section("BANNER & MENU BUTTON");
+    if (app_state.show_banner) {
+        if (ctx.dismissibleBanner("demo_banner", "Inline status banner with UTF-8 wrapping and dismiss button.", .accent)) {
+            app_state.show_banner = false;
+        }
+    }
+    ctx.beginRow("menu_btn_row", .{ .size_y = .{ .pixels = 28.0 }, .gap = 8.0 });
+    const actions = [_]ziui.MenuItem{
+        .{ .label = "Export JSON", .shortcut = "Cmd+E" },
+        .{ .label = "Restore Banner" },
+        .{ .separator = true },
+        .{ .label = "Danger Action (Disabled)", .enabled = false },
+    };
+    if (ctx.menuButton("Actions##demo_mb", &actions)) |picked| {
+        switch (picked) {
+            0 => ctx.showToast("Exported snapshot JSON", .success, 2.2),
+            1 => app_state.show_banner = true,
+            else => {},
+        }
+    }
     if (ctx.button("Show Toast", false)) {
         ctx.showToast("Saved settings snapshot", .accent, 2.5);
     }
+    ctx.endContainer();
+    ctx.endDisabled();
 }
 
 fn buildListTab(ctx: *ziui.Context) void {
@@ -376,9 +598,18 @@ fn buildListTab(ctx: *ziui.Context) void {
 
     _ = ctx.horizontalSplitter("list_hsplit", &app_state.tree_panel_h, 72.0, 260.0);
 
-    // Lower pane: Sortable virtualized table (10,000 rows) + Up/Down nav + context menu
+    // Lower pane: Sortable virtualized table (10,000 rows) + live search + Up/Down nav + context menu
     ctx.section("VIRTUAL TABLE (10,000 ROWS, UP/DOWN)");
     const total_rows: usize = 10_000;
+    if (ctx.searchInput("vlist_search", "Jump to row # (e.g. 42)...", &app_state.search_buf, &app_state.search_len)) {
+        if (app_state.search_len > 0) {
+            if (std.fmt.parseInt(usize, app_state.search_buf[0..app_state.search_len], 10)) |num| {
+                if (num >= 1 and num <= total_rows) {
+                    app_state.list_selected = num - 1;
+                }
+            } else |_| {}
+        }
+    }
     const desc = (app_state.table_sort.column != null and !app_state.table_sort.ascending);
     var vis_selected = if (desc) (total_rows - 1 - @min(app_state.list_selected, total_rows - 1)) else @min(app_state.list_selected, total_rows - 1);
     if (ctx.handleListNav(&vis_selected, total_rows)) {
@@ -456,7 +687,7 @@ fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {
     if (canvas_rect.w < 160.0 or canvas_rect.h < 80.0) return;
 
     const hint_x = canvas_rect.x + 16.0;
-    const hint_y = canvas_rect.h - 24.0;
+    const hint_y = canvas_rect.y + canvas_rect.h - 24.0;
     const text: []const u8 = if (app_state.dragging_orbit)
         "Orbiting..."
     else
@@ -465,6 +696,7 @@ fn renderCanvasOverlay(ctx: *ziui.Context, canvas_rect: ziui.Rect) void {
 }
 
 export fn event(ev_ptr: [*c]const sapp.Event) void {
+    if (ziui.isFileDialogOpen()) return;
     const ev = ev_ptr.*;
     app_state.ui_ctx.handleSokolEvent(&ev, sapp.dpiScale());
 
