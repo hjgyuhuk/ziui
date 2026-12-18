@@ -59,6 +59,7 @@ pub const UiContext = struct {
     dt: f32 = 1.0 / 60.0,
     elapsed_time: f32 = 0.0,
     blink_time: f32 = 0.0,
+    has_active_anim: bool = false,
 
     active_key: u64 = 0,
     hot_key: u64 = 0,
@@ -124,6 +125,7 @@ pub const UiContext = struct {
     pub fn setThemeMode(self: *UiContext, mode: ThemeMode) void {
         self.theme_mode = mode;
         self.theme = Theme.forMode(mode);
+        self.renderer.text_gamma = if (mode == .light) 0.78 else 1.08;
     }
 
     pub fn toggleThemeMode(self: *UiContext) ThemeMode {
@@ -163,6 +165,8 @@ pub const UiContext = struct {
         self.dt = dt;
         self.elapsed_time += dt;
         self.blink_time += dt;
+        self.has_active_anim = false;
+        self.renderer.text_gamma = if (self.theme_mode == .light) 0.78 else 1.08;
         self.toasts.tick(dt);
         self.hot_key = 0;
         self.first_focusable_key = 0;
@@ -336,9 +340,9 @@ pub const UiContext = struct {
         return platform.hasPendingImeActivity();
     }
 
-    /// Returns true if an atlas reset occurred mid-frame, toasts are animating, or Tab focus needs next-frame paint.
+    /// Returns true if an atlas reset occurred mid-frame, hover/active/toast animations are running, or Tab focus needs next-frame paint.
     pub fn needsRedraw(self: *const UiContext) bool {
-        return self.font_atlas.was_reset_this_frame or self.toasts.hasActive() or self.tab_focused_key != 0;
+        return self.font_atlas.was_reset_this_frame or self.has_active_anim or self.toasts.hasActive() or self.tab_focused_key != 0;
     }
 
     pub fn beginDisabled(self: *UiContext, disabled: bool) void {
@@ -467,6 +471,16 @@ pub const UiContext = struct {
         const active_target: f32 = if (dragging) 1.0 else 0.0;
         node.hover_t = lerp(node.hover_t, hover_target, rate);
         node.active_t = lerp(node.active_t, active_target, rate);
+        if (@abs(node.hover_t - hover_target) < 0.005) {
+            node.hover_t = hover_target;
+        } else {
+            self.has_active_anim = true;
+        }
+        if (@abs(node.active_t - active_target) < 0.005) {
+            node.active_t = active_target;
+        } else {
+            self.has_active_anim = true;
+        }
 
         return .{
             .hovered = hovered,

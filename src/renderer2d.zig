@@ -3,7 +3,7 @@ const sokol = @import("sokol");
 const sg = sokol.gfx;
 const font_atlas = @import("font_atlas.zig");
 
-pub const max_quads: usize = 4096;
+pub const max_quads: usize = 16000; // Within u16 index limit (16384 * 4 = 65536 vertices)
 pub const max_vertices: usize = max_quads * 4;
 pub const max_indices: usize = max_quads * 6;
 pub const max_batches: usize = 256;
@@ -28,7 +28,7 @@ const VsParams = extern struct {
 
 const FsParams = extern struct {
     rgba_mode: f32 = 0.0, // 0.0 = R8 font mask, 1.0 = RGBA8 texture
-    pad0: f32 = 0.0,
+    text_gamma: f32 = 1.08, // Gamma contrast compensation for R8 glyph alpha
     pad1: f32 = 0.0,
     pad2: f32 = 0.0,
 };
@@ -111,7 +111,8 @@ const msl_fs =
     \\};
     \\fragment float4 fs_main(FsIn in [[stage_in]], constant FsParams& u [[buffer(0)]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {
     \\    float4 s = tex.sample(smp, in.uv);
-    \\    float4 mask = mix(float4(1.0, 1.0, 1.0, s.r), s, u.mode.x);
+    \\    float a = step(1e-4, s.r) * pow(max(s.r, 1e-4), u.mode.y);
+    \\    float4 mask = mix(float4(1.0, 1.0, 1.0, a), s, u.mode.x);
     \\    return in.color * mask;
     \\}
 ;
@@ -140,7 +141,8 @@ const glsl_fs =
     \\out vec4 frag_color;
     \\void main() {
     \\    vec4 s = texture(u_font_tex, v_uv);
-    \\    vec4 mask = mix(vec4(1.0, 1.0, 1.0, s.r), s, u_fs_mode.x);
+    \\    float a = step(1e-4, s.r) * pow(max(s.r, 1e-4), u_fs_mode.y);
+    \\    vec4 mask = mix(vec4(1.0, 1.0, 1.0, a), s, u_fs_mode.x);
     \\    frag_color = v_color * mask;
     \\}
 ;
@@ -177,7 +179,8 @@ const hlsl_fs =
     \\};
     \\float4 fs_main(FsIn inp) : SV_Target0 {
     \\    float4 s = font_tex.Sample(font_smp, inp.uv);
-    \\    float4 mask = lerp(float4(1.0, 1.0, 1.0, s.r), s, u_fs_mode.x);
+    \\    float a = step(1e-4, s.r) * pow(max(s.r, 1e-4), u_fs_mode.y);
+    \\    float4 mask = lerp(float4(1.0, 1.0, 1.0, a), s, u_fs_mode.x);
     \\    return inp.color * mask;
     \\}
 ;
@@ -202,6 +205,8 @@ pub const Renderer2D = struct {
     scissor_depth: usize = 0,
     scissor_overflow: usize = 0,
     current_scissor: ScissorRect = .{},
+    text_gamma: f32 = 1.08,
+    overflow_warned: bool = false,
     uploaded: bool = false,
 
     pub fn setup(self: *Renderer2D) bool {
@@ -357,6 +362,7 @@ pub const Renderer2D = struct {
         self.logical_h = @max(1.0, logical_h);
         self.quad_count = 0;
         self.batch_count = 0;
+        self.overflow_warned = false;
         self.uploaded = false;
         const full = ScissorRect{ .x = 0, .y = 0, .w = self.fb_w, .h = self.fb_h };
         self.scissor_stack[0] = full;
@@ -418,6 +424,13 @@ pub const Renderer2D = struct {
         return b;
     }
 
+    fn warnQuadOverflow(self: *Renderer2D) void {
+        if (@import("builtin").mode == .debug and !self.overflow_warned) {
+            self.overflow_warned = true;
+            std.log.warn("ziui Renderer2D exceeded max_quads ({d}); subsequent quads dropped", .{max_quads});
+        }
+    }
+
     pub fn pushQuad(
         self: *Renderer2D,
         x0: f32,
@@ -448,7 +461,10 @@ pub const Renderer2D = struct {
         sampler: sg.Sampler,
         is_rgba: bool,
     ) void {
-        if (self.quad_count >= max_quads) return;
+        if (self.quad_count >= max_quads) {
+            self.warnQuadOverflow();
+            return;
+        }
         const verts = self.verts orelse return;
         const batch = self.ensureBatch(view, sampler, is_rgba) orelse return;
 
@@ -495,7 +511,10 @@ pub const Renderer2D = struct {
         b: f32,
         a: f32,
     ) void {
-        if (self.quad_count >= max_quads) return;
+        if (self.quad_count >= max_quads) {
+            self.warnQuadOverflow();
+            return;
+        }
         const verts = self.verts orelse return;
         const batch = self.ensureBatch(.{}, .{}, false) orelse return;
 
@@ -523,7 +542,10 @@ pub const Renderer2D = struct {
         b: f32,
         a: f32,
     ) void {
-        if (self.quad_count >= max_quads) return;
+        if (self.quad_count >= max_quads) {
+            self.warnQuadOverflow();
+            return;
+        }
         const verts = self.verts orelse return;
         const batch = self.ensureBatch(.{}, .{}, false) orelse return;
 
@@ -796,6 +818,7 @@ pub const Renderer2D = struct {
             if (bound_is_rgba == null or bound_is_rgba.? != batch.is_rgba) {
                 const fs_params = FsParams{
                     .rgba_mode = if (batch.is_rgba) 1.0 else 0.0,
+                    .text_gamma = self.text_gamma,
                 };
                 sg.applyUniforms(1, sg.asRange(&fs_params));
                 bound_is_rgba = batch.is_rgba;
