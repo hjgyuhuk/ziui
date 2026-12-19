@@ -3,13 +3,13 @@ const builtin = @import("builtin");
 const platform = @import("platform.zig");
 
 pub fn openFileDialog(out_buf: []u8, opts: platform.FileDialogOpts) ?[]const u8 {
-    if (builtin.os.tag != .linux) return null;
+    if (builtin.target.os.tag != .linux) return null;
     if (out_buf.len == 0) return null;
     return linux.runFileChooser(false, out_buf, opts) catch null;
 }
 
 pub fn saveFileDialog(out_buf: []u8, opts: platform.FileDialogOpts) ?[]const u8 {
-    if (builtin.os.tag != .linux) return null;
+    if (builtin.target.os.tag != .linux) return null;
     if (out_buf.len == 0) return null;
     return linux.runFileChooser(true, out_buf, opts) catch null;
 }
@@ -98,7 +98,7 @@ const linux = struct {
     }
 
     fn isEintr() bool {
-        return std.c._errno().* == @intFromEnum(std.posix.E.INTR);
+        return std.c._errno().* == @backingInt(std.posix.E.INTR);
     }
 
     fn writeAll(fd: c_int, data: []const u8) Error!void {
@@ -189,7 +189,7 @@ const linux = struct {
 
         if (getenv("XDG_RUNTIME_DIR")) |dir_ptr| {
             const dir = std.mem.span(dir_ptr);
-            const path = std.fmt.bufPrint(addr_out.sun_path[0 .. addr_out.sun_path.len - 1], "{s}/bus", .{dir}) catch
+            const path = std.mem.print(addr_out.sun_path[0 .. addr_out.sun_path.len - 1], "{s}/bus", .{dir}) catch
                 return error.BufferTooSmall;
             addr_out.sun_path[path.len] = 0;
             return @intCast(@offsetOf(SockAddrUn, "sun_path") + path.len + 1);
@@ -215,7 +215,7 @@ const linux = struct {
     fn authenticateExternal(fd: c_int) Error!void {
         const uid = getuid();
         var uid_dec_buf: [24]u8 = undefined;
-        const uid_dec = std.fmt.bufPrint(&uid_dec_buf, "{d}", .{uid}) catch return error.BufferTooSmall;
+        const uid_dec = std.mem.print(&uid_dec_buf, "{d}", .{uid}) catch return error.BufferTooSmall;
 
         var auth_buf: [96]u8 = undefined;
         var pos: usize = 0;
@@ -673,7 +673,7 @@ const linux = struct {
                     try writer.writeString("*");
                 } else {
                     var pat_buf: [64]u8 = undefined;
-                    const pat = std.fmt.bufPrint(&pat_buf, "*.{s}", .{ext}) catch return error.BufferTooSmall;
+                    const pat = std.mem.print(&pat_buf, "*.{s}", .{ext}) catch return error.BufferTooSmall;
                     try writer.writeString(pat);
                 }
             }
@@ -777,10 +777,10 @@ const linux = struct {
         const seq = @atomicRmw(u32, &token_seq, .Add, 1, .monotonic) + 1;
         var token_buf: [64]u8 = undefined;
         const pid_u: u32 = @intCast(@max(getpid(), 0));
-        const token = std.fmt.bufPrint(&token_buf, "ziui_{d}_{d}", .{ pid_u, seq }) catch return error.BufferTooSmall;
+        const token = std.mem.print(&token_buf, "ziui_{d}_{d}", .{ pid_u, seq }) catch return error.BufferTooSmall;
 
         var req_path_buf: [256]u8 = undefined;
-        var req_path: []const u8 = std.fmt.bufPrint(
+        var req_path: []const u8 = std.mem.print(
             &req_path_buf,
             "/org/freedesktop/portal/desktop/request/{s}/{s}",
             .{ sender_sanitized, token },
@@ -788,7 +788,7 @@ const linux = struct {
 
         // 2. Subscribe to org.freedesktop.portal.Request::Response before calling FileChooser
         var match_rule_buf: [384]u8 = undefined;
-        const match_rule = std.fmt.bufPrint(
+        const match_rule = std.mem.print(
             &match_rule_buf,
             "type='signal',interface='org.freedesktop.portal.Request',member='Response',path='{s}'",
             .{req_path},

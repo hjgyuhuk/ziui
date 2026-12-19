@@ -328,7 +328,7 @@ fn writeSnapshotFile(path: []const u8) bool {
 
     const perf = app_state.ui_ctx.perfStats();
     var content_buf: [512]u8 = undefined;
-    const content = std.fmt.bufPrint(
+    const content = std.mem.print(
         &content_buf,
         \\ziui Demo Snapshot
         \\title={s}
@@ -380,7 +380,7 @@ fn processPendingDialog() void {
                 .title = "Open File",
                 .filters = &.{.{ .name = "Source & Images", .extensions = "zig,png,jpg,txt" }},
             })) |path| {
-                const name = std.fs.path.basename(path);
+                const name = std.Io.Dir.path.basename(path);
                 const msg = ziui.formatLabel(&toast_buf, "Opened: {s}", .{name}, "File selected");
                 app_state.ui_ctx.showToast(msg, .success, 2.8);
             }
@@ -391,7 +391,7 @@ fn processPendingDialog() void {
                 .default_name = "ziui_snapshot.txt",
                 .filters = &.{.{ .name = "Text", .extensions = "txt" }},
             })) |path| {
-                const name = std.fs.path.basename(path);
+                const name = std.Io.Dir.path.basename(path);
                 if (writeSnapshotFile(path)) {
                     const msg = ziui.formatLabel(&toast_buf, "Saved: {s}", .{name}, "Snapshot saved");
                     app_state.ui_ctx.showToast(msg, .success, 2.8);

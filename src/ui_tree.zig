@@ -784,7 +784,7 @@ pub const UiTree = struct {
 
 /// Splits `"Display Text##unique_salt"` into visible display slice (`"Display Text"`).
 pub fn visibleLabel(label_with_salt: []const u8) []const u8 {
-    if (std.mem.indexOf(u8, label_with_salt, "##")) |sep| {
+    if (std.mem.find(u8, label_with_salt, "##")) |sep| {
         return label_with_salt[0..sep];
     }
     return label_with_salt;
@@ -794,7 +794,7 @@ pub fn visibleLabel(label_with_salt: []const u8) []const u8 {
 /// When `"##"` is present with a non-empty suffix, only the suffix is hashed so changing
 /// localized display text preserves node identity, focus, hover, scroll, and fold state.
 pub fn keyPart(label_with_salt: []const u8) []const u8 {
-    if (std.mem.indexOf(u8, label_with_salt, "##")) |sep| {
+    if (std.mem.find(u8, label_with_salt, "##")) |sep| {
         const suffix = label_with_salt[sep + 2 ..];
         if (suffix.len > 0) return suffix;
     }
@@ -813,7 +813,7 @@ pub fn hashBytes(seed: u64, bytes: []const u8) u64 {
 }
 
 fn hashTextWithStyle(text: []const u8, style: TextStyle, epoch: u32) u64 {
-    const seed: u64 = 0x9E3779B97F4A7C15 ^ (@as(u64, epoch) << 8) ^ @as(u64, @intFromEnum(style));
+    const seed: u64 = 0x9E3779B97F4A7C15 ^ (@as(u64, epoch) << 8) ^ @as(u64, @backingInt(style));
     return hashBytes(seed, text);
 }
 

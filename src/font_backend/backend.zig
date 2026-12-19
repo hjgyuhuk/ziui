@@ -26,7 +26,7 @@ pub const Metrics = extern struct {
     cap_height_px: f32 = 0.0,
 };
 
-const impl = switch (builtin.os.tag) {
+const impl = switch (builtin.target.os.tag) {
     .macos => @import("macos.zig"),
     .linux => @import("linux.zig"),
     .windows => @import("windows.zig"),

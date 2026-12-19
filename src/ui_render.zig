@@ -1147,11 +1147,11 @@ pub fn renderPerfOverlay(
         strings.hud_atlas,
     };
     const values = [5][]const u8{
-        std.fmt.bufPrint(&b0, "{d:.0} ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--",
-        std.fmt.bufPrint(&b1, "{d} act / {d} free", .{ p.active_nodes, p.free_nodes }) catch "--",
-        std.fmt.bufPrint(&b2, "{d} q / {d} b", .{ p.quads, p.batches }) catch "--",
-        std.fmt.bufPrint(&b3, "{d:.0}% hit", .{p.text_cache_hit_pct}) catch "--",
-        std.fmt.bufPrint(&b4, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--",
+        std.mem.print(&b0, "{d:.0} ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--",
+        std.mem.print(&b1, "{d} act / {d} free", .{ p.active_nodes, p.free_nodes }) catch "--",
+        std.mem.print(&b2, "{d} q / {d} b", .{ p.quads, p.batches }) catch "--",
+        std.mem.print(&b3, "{d:.0}% hit", .{p.text_cache_hit_pct}) catch "--",
+        std.mem.print(&b4, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--",
     };
 
     const cap_h = atlas.capHeightLogical(.caption);

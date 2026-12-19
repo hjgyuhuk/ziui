@@ -120,8 +120,8 @@ fn suggestExportPath(src_path: []const u8) void {
         setExportPathText("cropped.png");
         return;
     }
-    const stem = if (std.mem.lastIndexOfScalar(u8, trimmed, '.')) |dot| blk: {
-        const slash = std.mem.lastIndexOfScalar(u8, trimmed, '/') orelse 0;
+    const stem = if (std.mem.findScalarLast(u8, trimmed, '.')) |dot| blk: {
+        const slash = std.mem.findScalarLast(u8, trimmed, '/') orelse 0;
         break :blk if (dot > slash) trimmed[0..dot] else trimmed;
     } else trimmed;
     var tmp: [256]u8 = undefined;

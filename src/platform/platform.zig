@@ -90,14 +90,14 @@ extern fn ziui_macos_save_file_dialog(
 ) usize;
 
 pub fn isSystemDarkMode() bool {
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         return ziui_macos_is_dark_mode();
     }
     return true;
 }
 
 pub fn setMaxDrawables(count: i32) void {
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         ziui_macos_set_max_drawables(sokol.app.macosGetWindow(), count);
     }
 }
@@ -111,26 +111,26 @@ pub fn setClipboardText(text: []const u8) void {
 }
 
 pub fn hasPendingImeActivity() bool {
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         return ziui_macos_ime_has_pending();
     }
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return wayland_backend.hasPendingImeActivity();
     }
     return false;
 }
 
 pub fn setImeActive(active: bool, caret_x: f32, caret_y: f32, caret_h: f32) void {
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         ziui_macos_ime_set_active(sokol.app.macosGetWindow(), active, caret_x, caret_y, caret_h);
-    } else if (builtin.os.tag == .linux) {
+    } else if (builtin.target.os.tag == .linux) {
         wayland_backend.setImeActive(active, caret_x, caret_y, caret_h);
     }
 }
 
 pub fn pollIme(commit_buf: []u8, preedit_buf: []u8) PollResult {
     var res: PollResult = .{};
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         ziui_macos_ime_poll(
             commit_buf.ptr,
             commit_buf.len,
@@ -156,14 +156,14 @@ pub fn pollIme(commit_buf: []u8, preedit_buf: []u8) PollResult {
             &res.shift_down,
             &res.ime_active,
         );
-    } else if (builtin.os.tag == .linux) {
+    } else if (builtin.target.os.tag == .linux) {
         return wayland_backend.pollIme(commit_buf, preedit_buf);
     }
     return res;
 }
 
 pub fn shutdown() void {
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         ziui_macos_shutdown();
     }
 }
@@ -213,7 +213,7 @@ pub fn openFileDialog(out_buf: []u8, opts: FileDialogOpts) ?[]const u8 {
     file_dialog_open = true;
     defer file_dialog_open = false;
 
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         var title_buf: [256]u8 = undefined;
         var ext_buf: [512]u8 = undefined;
         const title_z = copyUtf8Z(&title_buf, opts.title);
@@ -221,7 +221,7 @@ pub fn openFileDialog(out_buf: []u8, opts: FileDialogOpts) ?[]const u8 {
         const n = ziui_macos_open_file_dialog(title_z, ext_z, out_buf.ptr, out_buf.len);
         return if (n > 0 and n <= out_buf.len) out_buf[0..n] else null;
     }
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_portal.openFileDialog(out_buf, opts);
     }
     return null;
@@ -232,7 +232,7 @@ pub fn saveFileDialog(out_buf: []u8, opts: FileDialogOpts) ?[]const u8 {
     file_dialog_open = true;
     defer file_dialog_open = false;
 
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         var title_buf: [256]u8 = undefined;
         var name_buf: [256]u8 = undefined;
         var ext_buf: [512]u8 = undefined;
@@ -242,7 +242,7 @@ pub fn saveFileDialog(out_buf: []u8, opts: FileDialogOpts) ?[]const u8 {
         const n = ziui_macos_save_file_dialog(title_z, name_z, ext_z, out_buf.ptr, out_buf.len);
         return if (n > 0 and n <= out_buf.len) out_buf[0..n] else null;
     }
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_portal.saveFileDialog(out_buf, opts);
     }
     return null;

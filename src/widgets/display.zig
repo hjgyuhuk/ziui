@@ -303,7 +303,7 @@ pub fn tableHeader(ctx: *UiContext, id: []const u8, cols: []const TableColumn, s
     });
     for (cols, 0..) |col, i| {
         var cid_buf: [32]u8 = undefined;
-        const cid = std.fmt.bufPrint(&cid_buf, "th##{d}", .{i}) catch "th";
+        const cid = std.mem.print(&cid_buf, "th##{d}", .{i}) catch "th";
         const dir: i8 = if (sort) |s|
             (if (s.column != null and s.column.? == i) (if (s.ascending) @as(i8, 1) else @as(i8, -1)) else 0)
         else
@@ -387,7 +387,7 @@ pub fn tableRow(
         ctx.tree.pushParent(idx);
         for (cols, 0..) |col, i| {
             var cid_buf: [24]u8 = undefined;
-            const cid = std.fmt.bufPrint(&cid_buf, "td##{d}", .{i}) catch "td";
+            const cid = std.mem.print(&cid_buf, "td##{d}", .{i}) catch "td";
             const cell_text: []const u8 = if (i < cells.len) cells[i] else "";
             const cidx = ctx.tree.acquireNode(cid, .{
                 .kind = .label,
@@ -604,22 +604,22 @@ pub fn perfPanel(ctx: *UiContext, id: []const u8) void {
     var lbl_buf: [96]u8 = undefined;
 
     var buf_fps: [32]u8 = undefined;
-    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_fps", .{s.perf_fps_frame}) catch "FPS##perf_fps", std.fmt.bufPrint(&buf_fps, "{d:.0} fps ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--");
+    metricRow(ctx, std.mem.print(&lbl_buf, "{s}##perf_fps", .{s.perf_fps_frame}) catch "FPS##perf_fps", std.mem.print(&buf_fps, "{d:.0} fps ({d:.1} ms)", .{ p.fps, p.frame_ms }) catch "--");
 
     var buf_res: [32]u8 = undefined;
-    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_fb", .{s.perf_framebuffer}) catch "FB##perf_fb", std.fmt.bufPrint(&buf_res, "{d}x{d} @{d:.1}x", .{ p.fb_w, p.fb_h, p.dpi_scale }) catch "--");
+    metricRow(ctx, std.mem.print(&lbl_buf, "{s}##perf_fb", .{s.perf_framebuffer}) catch "FB##perf_fb", std.mem.print(&buf_res, "{d}x{d} @{d:.1}x", .{ p.fb_w, p.fb_h, p.dpi_scale }) catch "--");
 
     var buf_nodes: [32]u8 = undefined;
-    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_nodes", .{s.perf_nodes}) catch "Nodes##perf_nodes", std.fmt.bufPrint(&buf_nodes, "{d} / {d}", .{ p.active_nodes, p.free_nodes }) catch "--");
+    metricRow(ctx, std.mem.print(&lbl_buf, "{s}##perf_nodes", .{s.perf_nodes}) catch "Nodes##perf_nodes", std.mem.print(&buf_nodes, "{d} / {d}", .{ p.active_nodes, p.free_nodes }) catch "--");
 
     var buf_draw: [32]u8 = undefined;
-    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_draw", .{s.perf_quads_batches}) catch "Draw##perf_draw", std.fmt.bufPrint(&buf_draw, "{d} / {d}", .{ p.quads, p.batches }) catch "--");
+    metricRow(ctx, std.mem.print(&lbl_buf, "{s}##perf_draw", .{s.perf_quads_batches}) catch "Draw##perf_draw", std.mem.print(&buf_draw, "{d} / {d}", .{ p.quads, p.batches }) catch "--");
 
     var buf_cache: [24]u8 = undefined;
-    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_cache", .{s.perf_text_cache}) catch "Cache##perf_cache", std.fmt.bufPrint(&buf_cache, "{d:.0}%", .{p.text_cache_hit_pct}) catch "--");
+    metricRow(ctx, std.mem.print(&lbl_buf, "{s}##perf_cache", .{s.perf_text_cache}) catch "Cache##perf_cache", std.mem.print(&buf_cache, "{d:.0}%", .{p.text_cache_hit_pct}) catch "--");
 
     var buf_atlas: [32]u8 = undefined;
-    metricRow(ctx, std.fmt.bufPrint(&lbl_buf, "{s}##perf_atlas", .{s.perf_atlas_glyphs}) catch "Atlas##perf_atlas", std.fmt.bufPrint(&buf_atlas, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--");
+    metricRow(ctx, std.mem.print(&lbl_buf, "{s}##perf_atlas", .{s.perf_atlas_glyphs}) catch "Atlas##perf_atlas", std.mem.print(&buf_atlas, "{d} ({d:.0}%)", .{ p.atlas_glyphs, p.atlas_usage_pct }) catch "--");
 
     ctx.endContainer();
 }

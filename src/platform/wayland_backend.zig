@@ -36,7 +36,7 @@ const ZiuiWlDesc = extern struct {
     window_title: [*:0]const u8,
 };
 
-const linux_ffi = if (builtin.os.tag == .linux) struct {
+const linux_ffi = if (builtin.target.os.tag == .linux) struct {
     extern fn ziui_wl_run(desc: *const ZiuiWlDesc) void;
     extern fn ziui_wl_width() i32;
     extern fn ziui_wl_height() i32;
@@ -230,7 +230,7 @@ fn wlNeedsRedrawTrampoline() callconv(.c) bool {
 }
 
 pub fn run(desc: window.AppDesc) void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         active_desc = desc;
         defer active_desc = null;
         const wl_desc: ZiuiWlDesc = .{
@@ -252,35 +252,35 @@ pub fn run(desc: window.AppDesc) void {
 }
 
 pub fn width() i32 {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_ffi.ziui_wl_width();
     }
     return 1;
 }
 
 pub fn height() i32 {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_ffi.ziui_wl_height();
     }
     return 1;
 }
 
 pub fn dpiScale() f32 {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return @max(1.0, linux_ffi.ziui_wl_dpi_scale());
     }
     return 1.0;
 }
 
 pub fn frameDuration() f64 {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_ffi.ziui_wl_frame_duration();
     }
     return 1.0 / 60.0;
 }
 
 pub fn environment() sg.Environment {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         const depth_none = !linux_ffi.ziui_wl_depth_enabled();
         return .{
             .defaults = .{
@@ -294,7 +294,7 @@ pub fn environment() sg.Environment {
 }
 
 pub fn swapchain() sg.Swapchain {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         const depth_none = !linux_ffi.ziui_wl_depth_enabled();
         return .{
             .width = linux_ffi.ziui_wl_width(),
@@ -311,13 +311,13 @@ pub fn swapchain() sg.Swapchain {
 }
 
 pub fn requestQuit() void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_request_quit();
     }
 }
 
 pub fn setCursor(shape: window.CursorShape) void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         const c_shape: i32 = switch (shape) {
             .default => 0,
             .pointer => 1,
@@ -330,7 +330,7 @@ pub fn setCursor(shape: window.CursorShape) void {
 }
 
 pub fn getClipboardText() []const u8 {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         var len: usize = 0;
         const ptr = linux_ffi.ziui_wl_get_clipboard(&len);
         return if (len > 0) ptr[0..len] else "";
@@ -339,7 +339,7 @@ pub fn getClipboardText() []const u8 {
 }
 
 pub fn setClipboardText(text: []const u8) void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_set_clipboard(text.ptr, text.len);
     }
 }
@@ -353,27 +353,27 @@ pub fn getDroppedFilePath(_: i32) []const u8 {
 }
 
 pub fn requestRedraw() void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_request_redraw();
     }
 }
 
 pub fn hasPendingImeActivity() bool {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_ffi.ziui_wl_ime_has_pending();
     }
     return false;
 }
 
 pub fn setImeActive(active: bool, caret_x: f32, caret_y: f32, caret_h: f32) void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_ime_set_active(active, caret_x, caret_y, caret_h);
     }
 }
 
 pub fn pollIme(commit_buf: []u8, preedit_buf: []u8) platform.PollResult {
     var res: platform.PollResult = .{};
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_ime_poll(
             commit_buf.ptr,
             commit_buf.len,
@@ -389,26 +389,26 @@ pub fn pollIme(commit_buf: []u8, preedit_buf: []u8) platform.PollResult {
 }
 
 pub fn usesClientSideDecoration() bool {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         return linux_ffi.ziui_wl_uses_csd();
     }
     return false;
 }
 
 pub fn beginWindowMove() void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_begin_move();
     }
 }
 
 pub fn beginWindowResize(edges: u32) void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_begin_resize(edges);
     }
 }
 
 pub fn toggleMaximize() void {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         linux_ffi.ziui_wl_toggle_maximize();
     }
 }

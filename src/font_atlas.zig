@@ -24,6 +24,18 @@ const glyph_scratch_bytes: usize = @intCast(glyph_scratch_dim * glyph_scratch_di
 /// Solid colored quads sample this UV so the fragment shader needs zero branches.
 pub const white_uv: f32 = 1.0 / @as(f32, @floatFromInt(atlas_dim));
 
+/// Decodes a UTF-8 codepoint given its pre-computed byte sequence length (`1..4`).
+pub fn decodeUtf8Codepoint(bytes: []const u8, seq_len: u3) !u21 {
+    if (bytes.len < seq_len) return error.InvalidUtf8;
+    return switch (seq_len) {
+        1 => bytes[0],
+        2 => std.unicode.utf8Decode2(bytes[0..2].*),
+        3 => std.unicode.utf8Decode3(bytes[0..3].*),
+        4 => std.unicode.utf8Decode4(bytes[0..4].*),
+        else => error.InvalidUtf8,
+    };
+}
+
 /// Open-addressed cache mapping `(FontSlot, Unicode codepoint)` -> Glyph.
 const GlyphCache = struct {
     const cap: usize = 4096;
@@ -35,7 +47,7 @@ const GlyphCache = struct {
     count: u32 = 0,
 
     fn packKey(slot: FontSlot, cp: u21) u32 {
-        return (@as(u32, @intFromEnum(slot)) << 21) | @as(u32, @intCast(cp));
+        return (@as(u32, @backingInt(slot)) << 21) | @as(u32, @intCast(cp));
     }
 
     fn get(self: *const GlyphCache, slot: FontSlot, cp: u21) ?Glyph {
@@ -303,7 +315,7 @@ pub const FontAtlas = struct {
 
         var scratch: [glyph_scratch_bytes]u8 = undefined;
         var info: font_backend.GlyphBitmapInfo = .{};
-        const size_px = self.font_sizes_px[@intFromEnum(slot)];
+        const size_px = self.font_sizes_px[@backingInt(slot)];
         if (!font_backend.rasterizeGlyph(size_px, cp, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info)) {
             return null;
         }
@@ -361,11 +373,11 @@ pub const FontAtlas = struct {
     }
 
     pub fn ascentLogical(self: *const FontAtlas, slot: FontSlot) f32 {
-        return self.metrics[@intFromEnum(slot)].ascent_px / self.dpi_scale;
+        return self.metrics[@backingInt(slot)].ascent_px / self.dpi_scale;
     }
 
     pub fn capHeightLogical(self: *const FontAtlas, slot: FontSlot) f32 {
-        return self.metrics[@intFromEnum(slot)].cap_height_px / self.dpi_scale;
+        return self.metrics[@backingInt(slot)].cap_height_px / self.dpi_scale;
     }
 
     pub fn measureWidth(self: *FontAtlas, slot: FontSlot, text: []const u8) f32 {
@@ -377,7 +389,7 @@ pub const FontAtlas = struct {
                 continue;
             };
             if (i + seq_len > text.len) break;
-            const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+            const cp = decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
                 continue;
             };
@@ -390,8 +402,16 @@ pub const FontAtlas = struct {
     }
 };
 
+test "decodeUtf8Codepoint decodes 1..4 byte UTF-8 sequences" {
+    try std.testing.expectEqual(@as(u21, 'A'), try decodeUtf8Codepoint("A", 1));
+    try std.testing.expectEqual(@as(u21, 0x00E9), try decodeUtf8Codepoint("é", 2));
+    try std.testing.expectEqual(@as(u21, 0x4E2D), try decodeUtf8Codepoint("中", 3));
+    try std.testing.expectEqual(@as(u21, 0x1F600), try decodeUtf8Codepoint("😀", 4));
+    try std.testing.expectError(error.InvalidUtf8, decodeUtf8Codepoint("A", 2));
+}
+
 test "Platform font backend rasterizes ASCII and CJK glyphs with cached handles" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.target.os.tag == .windows) return;
     defer font_backend.shutdown();
 
     var metrics: Metrics = .{};

@@ -178,7 +178,7 @@ pub const AppDesc = struct {
     window_title: [:0]const u8 = "ziui",
 };
 
-const use_wayland = (builtin.os.tag == .linux);
+const use_wayland = (builtin.target.os.tag == .linux);
 
 pub fn backendName() []const u8 {
     return if (use_wayland) "Wayland" else "sokol_app";
@@ -279,7 +279,7 @@ pub fn beginWindowMove() void {
 
 pub fn beginWindowResize(edge: ResizeEdge) void {
     if (use_wayland) {
-        wayland_backend.beginWindowResize(@intFromEnum(edge));
+        wayland_backend.beginWindowResize(@backingInt(edge));
     }
 }
 

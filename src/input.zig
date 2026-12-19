@@ -235,7 +235,7 @@ pub fn deleteRange(buf: []u8, len: *usize, start: usize, end: usize) void {
     if (start >= end or end > safe_len) return;
     const tail_len = safe_len - end;
     if (tail_len > 0) {
-        std.mem.copyForwards(u8, buf[start .. start + tail_len], buf[end..safe_len]);
+        @memmove(buf[start .. start + tail_len], buf[end..safe_len]);
     }
     len.* = start + tail_len;
 }
@@ -254,7 +254,7 @@ pub fn insertUtf8At(dst: []u8, len: *usize, cursor: *usize, src: []const u8) boo
         const c = @min(cursor.*, len.*);
         const tail_len = len.* - c;
         if (tail_len > 0) {
-            std.mem.copyBackwards(u8, dst[c + seq_len .. c + seq_len + tail_len], dst[c .. c + tail_len]);
+            @memmove(dst[c + seq_len .. c + seq_len + tail_len], dst[c .. c + tail_len]);
         }
         @memcpy(dst[c .. c + seq_len], src[i .. i + seq_len]);
         len.* += seq_len;
@@ -275,7 +275,7 @@ pub fn hitTestCaretOffset(atlas: *font_atlas.FontAtlas, slot: font_atlas.FontSlo
             continue;
         };
         if (i + seq_len > text.len) break;
-        const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+        const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
             i += 1;
             continue;
         };

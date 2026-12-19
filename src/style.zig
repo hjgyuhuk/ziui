@@ -144,7 +144,7 @@ pub const UiStrings = struct {
 };
 
 pub fn formatLabel(buf: []u8, comptime fmt: []const u8, args: anytype, fallback: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, fmt, args) catch fallback;
+    return std.mem.print(buf, fmt, args) catch fallback;
 }
 
 pub fn normalizeRange(v: f32, min_val: f32, max_val: f32) f32 {

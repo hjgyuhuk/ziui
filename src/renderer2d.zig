@@ -429,7 +429,7 @@ pub const Renderer2D = struct {
     }
 
     fn warnQuadOverflow(self: *Renderer2D) void {
-        if (@import("builtin").mode == .debug and !self.overflow_warned) {
+        if (@import("builtin").optimize == .debug and !self.overflow_warned) {
             self.overflow_warned = true;
             std.log.warn("ziui Renderer2D exceeded max_quads ({d}); subsequent quads dropped", .{max_quads});
         }
@@ -599,7 +599,7 @@ pub const Renderer2D = struct {
                 continue;
             };
             if (i + seq_len > text.len) break;
-            const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+            const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
                 continue;
             };
@@ -655,7 +655,7 @@ pub const Renderer2D = struct {
                 continue;
             };
             if (i + seq_len > text.len) break;
-            const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+            const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
                 continue;
             };
@@ -704,7 +704,7 @@ pub const Renderer2D = struct {
                 continue;
             };
             if (i + seq_len > text.len) break;
-            const cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch {
+            const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
                 continue;
             };

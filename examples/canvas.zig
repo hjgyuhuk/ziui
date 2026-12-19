@@ -614,7 +614,7 @@ pub const SceneRenderer = struct {
         else
             std.math.clamp(2.2 / std.math.pow(f32, fc, 0.30), 0.06, 0.65) * params.scale;
 
-        const effect_f: f32 = @floatFromInt(@intFromEnum(params.effect));
+        const effect_f: f32 = @floatFromInt(@backingInt(params.effect));
 
         var mesh_bind: sg.Bindings = .{};
         mesh_bind.vertex_buffers[0] = self.mesh_vbuf;
