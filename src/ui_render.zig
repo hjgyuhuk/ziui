@@ -242,13 +242,17 @@ fn renderNode(
         },
         .button => {
             const is_highlighted = node.spec.selected or node.spec.checked;
+            const idle_bg = if (node.spec.borderless)
+                Color{ .r = theme.surface_hover.r, .g = theme.surface_hover.g, .b = theme.surface_hover.b, .a = 0.0 }
+            else
+                theme.surface;
             const base_bg = if (node.spec.disabled)
-                theme.panel_bg
+                (if (node.spec.borderless) idle_bg else theme.panel_bg)
             else if (is_highlighted)
                 Color.mix(theme.accent, theme.accent_hover, node.hover_t)
             else
                 Color.mix(
-                    Color.mix(theme.surface, theme.surface_hover, node.hover_t),
+                    Color.mix(idle_bg, theme.surface_hover, node.hover_t),
                     theme.surface_active,
                     node.active_t,
                 );
@@ -263,8 +267,12 @@ fn renderNode(
             else
                 theme.text_primary;
 
-            drawFilledRect(renderer, rect, base_bg);
-            drawRectOutline(renderer, rect, border);
+            if (base_bg.a > 0.001) {
+                drawFilledRect(renderer, rect, base_bg);
+            }
+            if (!node.spec.borderless) {
+                drawRectOutline(renderer, rect, border);
+            }
 
             const slot = slotForStyle(node.spec.text_style);
             const text_area_w = if (node.spec.has_dropdown) @max(0.0, rect.w - 14.0) else rect.w;

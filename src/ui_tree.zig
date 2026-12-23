@@ -132,6 +132,7 @@ pub const NodeSpec = struct {
     draw_bg: bool = false,
     draw_surface_bg: bool = false,
     draw_border: bool = false,
+    borderless: bool = false,
     draw_right_border: bool = false,
     clip_scroll: bool = false,
     text_style: TextStyle = .body,
