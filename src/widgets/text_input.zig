@@ -137,7 +137,7 @@ fn textInputInternal(
             ctx.focus_claimed_this_frame = true;
             ctx.blink_time = 0.0;
             const local_x = ctx.input.mouse_x - (box_rect.x + pad_x) + node.scroll_x;
-            cursor = input.hitTestCaretOffset(&ctx.font_atlas, .body, edit_buf[0..len.*], local_x);
+            cursor = input.hitTestCaretOffset(ctx.fontAtlas(), .body, edit_buf[0..len.*], local_x);
             if (!was_focused or !ctx.input.shift_down) {
                 anchor = cursor;
             }
@@ -146,7 +146,7 @@ fn textInputInternal(
             ctx.focus_claimed_this_frame = true;
             ctx.blink_time = 0.0;
             const local_x = ctx.input.mouse_x - (box_rect.x + pad_x) + node.scroll_x;
-            cursor = input.hitTestCaretOffset(&ctx.font_atlas, .body, edit_buf[0..len.*], local_x);
+            cursor = input.hitTestCaretOffset(ctx.fontAtlas(), .body, edit_buf[0..len.*], local_x);
         }
 
         const modal_blocked = (ctx.modal_active_prev_frame or ctx.modal_active_this_frame) and !ctx.in_modal;

@@ -1,8 +1,15 @@
 const std = @import("std");
 
+pub fn clampToUtf8Boundary(slice: []const u8, pos: usize) usize {
+    var i = @min(pos, slice.len);
+    while (i > 0 and i < slice.len and (slice[i] & 0xC0) == 0x80) : (i -= 1) {}
+    return i;
+}
+
 pub const NodeIdx = u32;
 pub const null_node: NodeIdx = std.math.maxInt(NodeIdx);
 pub const max_nodes: usize = 512;
+pub const max_tree_capacity: usize = 65536;
 pub const max_parent_depth: usize = 32;
 pub const max_label_bytes: usize = 64;
 pub const max_value_bytes: usize = 256;
@@ -237,15 +244,45 @@ pub const FrameStats = struct {
 
 /// Open-addressed hash table with backward-shift deletion (no tombstones, zero degradation).
 const KeyTable = struct {
-    const cap: usize = 1024;
-    const mask: usize = cap - 1;
-
-    keys: [cap]u64 = @splat(0),
-    vals: [cap]NodeIdx = @splat(null_node),
-    occupied: [cap]bool = @splat(false),
+    keys: []u64 = &.{},
+    vals: []NodeIdx = &.{},
+    occupied: []bool = &.{},
     count: usize = 0,
+    allocator: ?std.mem.Allocator = null,
+
+    fn initCapacity(allocator: std.mem.Allocator, min_entries: usize) !KeyTable {
+        if (min_entries > max_tree_capacity) return error.CapacityTooLarge;
+        const cap = try std.math.ceilPowerOfTwo(usize, @max(@as(usize, 16), min_entries * 2));
+        const keys = try allocator.alloc(u64, cap);
+        errdefer allocator.free(keys);
+        const vals = try allocator.alloc(NodeIdx, cap);
+        errdefer allocator.free(vals);
+        const occupied = try allocator.alloc(bool, cap);
+        @memset(keys, 0);
+        @memset(vals, null_node);
+        @memset(occupied, false);
+        return .{
+            .keys = keys,
+            .vals = vals,
+            .occupied = occupied,
+            .count = 0,
+            .allocator = allocator,
+        };
+    }
+
+    fn deinit(self: *KeyTable) void {
+        if (self.allocator) |alloc| {
+            if (self.keys.len > 0) alloc.free(self.keys);
+            if (self.vals.len > 0) alloc.free(self.vals);
+            if (self.occupied.len > 0) alloc.free(self.occupied);
+        }
+        self.* = .{};
+    }
 
     fn get(self: *const KeyTable, key: u64) ?NodeIdx {
+        const cap = self.keys.len;
+        if (cap == 0) return null;
+        const mask = cap - 1;
         var idx: usize = @intCast(key & mask);
         var probes: usize = 0;
         while (probes < cap) : (probes += 1) {
@@ -257,6 +294,9 @@ const KeyTable = struct {
     }
 
     fn put(self: *KeyTable, key: u64, val: NodeIdx) bool {
+        const cap = self.keys.len;
+        if (cap == 0) return false;
+        const mask = cap - 1;
         var idx: usize = @intCast(key & mask);
         var probes: usize = 0;
         while (probes < cap) : (probes += 1) {
@@ -277,6 +317,9 @@ const KeyTable = struct {
     }
 
     fn remove(self: *KeyTable, key: u64) void {
+        const cap = self.keys.len;
+        if (cap == 0) return;
+        const mask = cap - 1;
         var idx: usize = @intCast(key & mask);
         var probes: usize = 0;
         while (probes < cap) : (probes += 1) {
@@ -308,11 +351,12 @@ const KeyTable = struct {
 };
 
 pub const UiTree = struct {
-    nodes: [max_nodes]UiNode = @splat(.{}),
+    nodes: []UiNode = &.{},
     used_count: u32 = 0,
-    free_list: [max_nodes]NodeIdx = @splat(null_node),
+    free_list: []NodeIdx = &.{},
     free_len: u32 = 0,
     key_map: KeyTable = .{},
+    allocator: ?std.mem.Allocator = null,
 
     frame_idx: u64 = 0,
     text_cache_epoch: u32 = 1,
@@ -326,11 +370,54 @@ pub const UiTree = struct {
     stats: FrameStats = .{},
     prev_stats: FrameStats = .{},
 
+    /// Allocates a UiTree sized for `cap` persistent nodes (e.g. 32 for titlebars, 128 for taskbars, 512 for full apps).
+    pub fn initCapacity(allocator: std.mem.Allocator, cap: usize) !UiTree {
+        if (cap > max_tree_capacity) return error.CapacityTooLarge;
+        const node_cap = @max(@as(usize, 8), cap);
+        const nodes = try allocator.alloc(UiNode, node_cap);
+        errdefer allocator.free(nodes);
+        const free_list = try allocator.alloc(NodeIdx, node_cap);
+        errdefer allocator.free(free_list);
+        const key_map = try KeyTable.initCapacity(allocator, node_cap);
+        @memset(nodes, UiNode{});
+        @memset(free_list, null_node);
+        return .{
+            .nodes = nodes,
+            .free_list = free_list,
+            .key_map = key_map,
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *UiTree) void {
+        self.key_map.deinit();
+        if (self.allocator) |alloc| {
+            if (self.nodes.len > 0) alloc.free(self.nodes);
+            if (self.free_list.len > 0) alloc.free(self.free_list);
+        }
+        self.* = .{};
+    }
+
+    pub fn capacity(self: *const UiTree) usize {
+        return self.nodes.len;
+    }
+
+    fn ensureInitialized(self: *UiTree) bool {
+        if (self.nodes.len > 0) return true;
+        const initialized = UiTree.initCapacity(std.heap.c_allocator, max_nodes) catch return false;
+        self.nodes = initialized.nodes;
+        self.free_list = initialized.free_list;
+        self.key_map = initialized.key_map;
+        self.allocator = initialized.allocator;
+        return true;
+    }
+
     pub fn invalidateTextCache(self: *UiTree) void {
         self.text_cache_epoch +%= 1;
     }
 
     pub fn beginFrame(self: *UiTree, root_rect: Rect) void {
+        if (!self.ensureInitialized()) return;
         self.frame_idx += 1;
         self.parent_depth = 0;
         self.disabled_depth = 0;
@@ -453,7 +540,7 @@ pub const UiTree = struct {
             self.free_len -= 1;
             return self.free_list[self.free_len];
         }
-        if (self.used_count < max_nodes) {
+        if (self.used_count < self.nodes.len) {
             const idx = self.used_count;
             self.used_count += 1;
             return idx;
@@ -472,14 +559,14 @@ pub const UiTree = struct {
     ) void {
         if (idx == null_node) return;
         var node = &self.nodes[idx];
+        const copy_len = clampToUtf8Boundary(text, max_label_bytes);
         const h = hashTextWithStyle(text, style, self.text_cache_epoch);
-        if (node.text_hash == h and node.text_len == @min(text.len, max_label_bytes)) {
+        if (node.text_hash == h and node.text_len == copy_len) {
             self.stats.text_cache_hits += 1;
             return;
         }
 
         self.stats.text_cache_misses += 1;
-        const copy_len = @min(text.len, max_label_bytes);
         @memcpy(node.text_buf[0..copy_len], text[0..copy_len]);
         node.text_len = @intCast(copy_len);
         node.text_hash = h;
@@ -497,14 +584,14 @@ pub const UiTree = struct {
     ) void {
         if (idx == null_node) return;
         var node = &self.nodes[idx];
+        const copy_len = clampToUtf8Boundary(value_text, max_value_bytes);
         const h = hashTextWithStyle(value_text, style, self.text_cache_epoch);
-        if (node.value_hash == h and node.value_len == @min(value_text.len, max_value_bytes)) {
+        if (node.value_hash == h and node.value_len == copy_len) {
             self.stats.text_cache_hits += 1;
             return;
         }
 
         self.stats.text_cache_misses += 1;
-        const copy_len = @min(value_text.len, max_value_bytes);
         @memcpy(node.value_buf[0..copy_len], value_text[0..copy_len]);
         node.value_len = @intCast(copy_len);
         node.value_hash = h;
@@ -823,6 +910,7 @@ fn dummyMeasure(_: void, _: TextStyle, text: []const u8) f32 {
 
 test "UiTree reuses persistent nodes across frames and preserves state" {
     var tree: UiTree = .{};
+    defer tree.deinit();
     const root_rect = Rect{ .x = 0, .y = 0, .w = 300, .h = 600 };
 
     tree.beginFrame(root_rect);
@@ -842,6 +930,7 @@ test "UiTree reuses persistent nodes across frames and preserves state" {
 
 test "UiTree prunes untouched branch nodes into free_list and recycles slots" {
     var tree: UiTree = .{};
+    defer tree.deinit();
     const root_rect = Rect{ .x = 0, .y = 0, .w = 300, .h = 600 };
 
     tree.beginFrame(root_rect);
@@ -866,7 +955,8 @@ test "UiTree prunes untouched branch nodes into free_list and recycles slots" {
 }
 
 test "KeyTable backward-shift deletion handles heavy churn without tombstones" {
-    var kt: KeyTable = .{};
+    var kt = try KeyTable.initCapacity(std.testing.allocator, 512);
+    defer kt.deinit();
     // Insert colliding keys (same low 10 bits) and delete middle entries repeatedly
     for (0..2000) |round| {
         const base: u64 = @intCast(round * 1024);
@@ -885,6 +975,7 @@ test "KeyTable backward-shift deletion handles heavy churn without tombstones" {
 
 test "UiTree text cache skips re-measuring unchanged text and invalidates on epoch bump" {
     var tree: UiTree = .{};
+    defer tree.deinit();
     const root_rect = Rect{ .x = 0, .y = 0, .w = 300, .h = 600 };
 
     tree.beginFrame(root_rect);
@@ -919,6 +1010,7 @@ test "visibleLabel strips ## salt suffix" {
 
 test "UiTree preserves node state across display label localization when ##id stays stable" {
     var tree: UiTree = .{};
+    defer tree.deinit();
     tree.beginFrame(.{ .x = 0, .y = 0, .w = 400, .h = 300 });
     const idx_en = tree.acquireNode("Save##btn_save", .{ .kind = .button, .size_y = .{ .pixels = 28 } });
     tree.nodes[idx_en].hover_t = 0.75;
@@ -940,6 +1032,7 @@ fn dummyWrappedMeasure(_: void, _: TextStyle, text: []const u8, max_w: f32) f32 
 
 test "Two-pass layout resolves .fit card height, .fit badge width, and wrapped text on frame 1" {
     var tree: UiTree = .{};
+    defer tree.deinit();
     tree.beginFrame(.{ .x = 0, .y = 0, .w = 240, .h = 600 });
 
     const col = tree.acquireNode("sidebar", .{
@@ -993,6 +1086,7 @@ test "Two-pass layout resolves .fit card height, .fit badge width, and wrapped t
 
 test "Horizontal container splits avail_w across .pixels and .grow columns in Pass 1" {
     var tree: UiTree = .{};
+    defer tree.deinit();
     tree.beginFrame(.{ .x = 0, .y = 0, .w = 300, .h = 200 });
 
     const row = tree.acquireNode("row", .{
@@ -1026,4 +1120,23 @@ test "Horizontal container splits avail_w across .pixels and .grow columns in Pa
     try std.testing.expectApproxEqAbs(@as(f32, 100.0), tree.nodes[wt].rect.w, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 54.0), tree.nodes[wt].rect.h, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 54.0), tree.nodes[row].rect.h, 1e-4);
+}
+
+test "UiTree.initCapacity allocates tailored small pool and enforces capacity bound" {
+    var tree = try UiTree.initCapacity(std.testing.allocator, 32);
+    defer tree.deinit();
+    try std.testing.expectEqual(@as(usize, 32), tree.capacity());
+    try std.testing.expectEqual(@as(usize, 64), tree.key_map.keys.len);
+
+    tree.beginFrame(.{ .x = 0, .y = 0, .w = 320, .h = 28 });
+    var buf: [16]u8 = undefined;
+    for (0..31) |i| {
+        const key = std.mem.print(&buf, "n{d}", .{i}) catch unreachable;
+        const idx = tree.acquireNode(key, .{ .kind = .button, .size_x = .{ .pixels = 10 }, .size_y = .{ .pixels = 20 } });
+        try std.testing.expect(idx != null_node);
+    }
+    // 32nd node (plus root = 33rd) exceeds 32-node capacity and cleanly returns null_node
+    try std.testing.expectEqual(null_node, tree.acquireNode("overflow", .{ .kind = .button }));
+    tree.pruneStaleNodes();
+    try std.testing.expectEqual(@as(u32, 32), tree.stats.active_nodes);
 }

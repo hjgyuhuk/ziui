@@ -48,6 +48,103 @@ const OverlayTextCmd = struct {
     buf: [96]u8 = undefined,
 };
 
+/// Shared GPU, font atlas, theme, localization, and motion resources.
+/// One instance can be shared across multiple `SurfaceContext`s in a multi-surface desktop shell,
+/// or owned internally by a standalone `UiContext` in single-window apps.
+pub const SharedUiResources = struct {
+    theme_mode: ThemeMode = .dark,
+    theme: Theme = Theme.dark(),
+    strings: UiStrings = .{},
+    motion: motion_mod.MotionEngine = motion_mod.basic,
+    renderer: renderer2d.Renderer2D = .{},
+    font_atlas: font_atlas.FontAtlas = .{},
+    max_dpi_scale: f32 = 1.0,
+    text_cache_epoch: u32 = 1,
+    atlas_reset_epoch: u32 = 0,
+
+    pub fn setupSokol(self: *SharedUiResources, dpi_scale: f32) bool {
+        self.setThemeMode(if (platform.isSystemDarkMode()) .dark else .light);
+        self.max_dpi_scale = @max(1.0, dpi_scale);
+        const r_ok = self.renderer.setup();
+        const f_ok = r_ok and self.font_atlas.setup(.{ 15.0, 13.0, 11.0 }, self.max_dpi_scale);
+        if (!f_ok) {
+            self.shutdown();
+            return false;
+        }
+        return true;
+    }
+
+    /// Initializes CPU-side vertex/batch buffers and font atlas packing without Sokol GPU objects.
+    /// Used by external GPU backends (such as the Linux GLES3/EGL multi-surface renderer).
+    pub fn setupCpuOnly(self: *SharedUiResources, dpi_scale: f32) bool {
+        self.setThemeMode(if (platform.isSystemDarkMode()) .dark else .light);
+        self.max_dpi_scale = @max(1.0, dpi_scale);
+        const r_ok = self.renderer.setupCpuOnly();
+        const f_ok = r_ok and self.font_atlas.setupCpuOnly(.{ 15.0, 13.0, 11.0 }, self.max_dpi_scale);
+        if (!f_ok) {
+            self.shutdown();
+            return false;
+        }
+        return true;
+    }
+
+    pub fn shutdown(self: *SharedUiResources) void {
+        self.font_atlas.shutdown();
+        self.renderer.shutdown();
+    }
+
+    pub fn setThemeMode(self: *SharedUiResources, mode: ThemeMode) void {
+        self.theme_mode = mode;
+        self.theme = Theme.forMode(mode);
+        self.renderer.text_gamma = if (mode == .light) 0.78 else 1.08;
+    }
+
+    pub fn toggleThemeMode(self: *SharedUiResources) ThemeMode {
+        const next: ThemeMode = if (self.theme_mode == .dark) .light else .dark;
+        self.setThemeMode(next);
+        return next;
+    }
+
+    pub fn setLocale(self: *SharedUiResources, locale_tag: []const u8) bool {
+        if (self.font_atlas.setLocale(locale_tag)) {
+            self.font_atlas.was_reset_this_frame = false;
+            self.text_cache_epoch +%= 1;
+            self.atlas_reset_epoch +%= 1;
+            return true;
+        }
+        return false;
+    }
+
+    pub fn locale(self: *const SharedUiResources) []const u8 {
+        return self.font_atlas.localeSlice();
+    }
+
+    /// Updates the target DPI scale used for shared glyph rasterization.
+    /// Call when a high-DPI monitor is disconnected and the global max DPI decreases.
+    pub fn setMaxDpiScale(self: *SharedUiResources, dpi_scale: f32) void {
+        self.max_dpi_scale = @max(1.0, dpi_scale);
+        if (self.font_atlas.setDpiScale(self.max_dpi_scale)) {
+            self.font_atlas.was_reset_this_frame = false;
+            self.text_cache_epoch +%= 1;
+            self.atlas_reset_epoch +%= 1;
+        }
+    }
+
+    pub fn prepareFrame(self: *SharedUiResources, dpi_scale: f32, allow_dpi_shrink: bool) void {
+        const clamped = @max(1.0, dpi_scale);
+        const target_dpi = if (allow_dpi_shrink) clamped else @max(self.max_dpi_scale, clamped);
+        self.max_dpi_scale = target_dpi;
+        if (self.font_atlas.beginFrame() or self.font_atlas.setDpiScale(target_dpi)) {
+            self.font_atlas.was_reset_this_frame = false;
+            self.text_cache_epoch +%= 1;
+            self.atlas_reset_epoch +%= 1;
+        }
+        self.renderer.text_gamma = if (self.theme_mode == .light) 0.78 else 1.08;
+    }
+};
+
+pub const SurfaceContext = UiContext;
+
 pub const UiContext = struct {
     theme_mode: ThemeMode = .dark,
     theme: Theme = Theme.dark(),
@@ -126,25 +223,84 @@ pub const UiContext = struct {
     overlays: [8]OverlayTextCmd = @splat(.{}),
     overlay_count: usize = 0,
 
-    renderer: renderer2d.Renderer2D = .{},
-    font_atlas: font_atlas.FontAtlas = .{},
+    shared: ?*SharedUiResources = null,
+    owns_shared: bool = false,
+    synced_epoch: u32 = 0,
+    seen_reset_epoch: u32 = 0,
+
+    /// Creates a lightweight surface context bound to an existing `SharedUiResources`
+    /// with a tailored `UiTree` capacity (e.g. 32 for titlebars, 128 for taskbars, 512 for menus).
+    pub fn initShared(shared: *SharedUiResources, allocator: std.mem.Allocator, tree_capacity: usize) !UiContext {
+        const tree = try ui_tree.UiTree.initCapacity(allocator, tree_capacity);
+        return .{
+            .theme_mode = shared.theme_mode,
+            .theme = shared.theme,
+            .strings = shared.strings,
+            .motion = shared.motion,
+            .tree = tree,
+            .shared = shared,
+            .owns_shared = false,
+            .synced_epoch = shared.text_cache_epoch,
+            .seen_reset_epoch = shared.atlas_reset_epoch,
+        };
+    }
+
+    /// Releases per-surface `UiTree` memory without shutting down the borrowed `SharedUiResources`.
+    pub fn deinitSurface(self: *UiContext) void {
+        self.tree.deinit();
+        if (self.owns_shared) {
+            if (self.shared) |sh| {
+                sh.shutdown();
+                std.heap.c_allocator.destroy(sh);
+            }
+            self.owns_shared = false;
+        }
+        self.shared = null;
+    }
+
+    pub fn fontAtlas(self: *UiContext) *font_atlas.FontAtlas {
+        return &self.shared.?.font_atlas;
+    }
+
+    pub fn fontAtlasConst(self: *const UiContext) *const font_atlas.FontAtlas {
+        return &self.shared.?.font_atlas;
+    }
+
+    pub fn renderer2dPtr(self: *UiContext) *renderer2d.Renderer2D {
+        return &self.shared.?.renderer;
+    }
+
+    pub fn renderer2dConst(self: *const UiContext) *const renderer2d.Renderer2D {
+        return &self.shared.?.renderer;
+    }
 
     pub fn setupResources(self: *UiContext, dpi_scale: f32) void {
-        self.setThemeMode(if (platform.isSystemDarkMode()) .dark else .light);
-        _ = self.renderer.setup();
-        _ = self.font_atlas.setup(.{ 15.0, 13.0, 11.0 }, dpi_scale);
+        if (self.shared == null) {
+            const sh = std.heap.c_allocator.create(SharedUiResources) catch return;
+            sh.* = .{};
+            self.shared = sh;
+            self.owns_shared = true;
+        }
+        const sh = self.shared.?;
+        _ = sh.setupSokol(dpi_scale);
+        self.theme_mode = sh.theme_mode;
+        self.theme = sh.theme;
+        self.strings = sh.strings;
+        self.motion = sh.motion;
+        self.synced_epoch = sh.text_cache_epoch;
     }
 
     pub fn shutdownResources(self: *UiContext) void {
         platform.shutdown();
-        self.font_atlas.shutdown();
-        self.renderer.shutdown();
+        self.deinitSurface();
     }
 
     pub fn setThemeMode(self: *UiContext, mode: ThemeMode) void {
         self.theme_mode = mode;
         self.theme = Theme.forMode(mode);
-        self.renderer.text_gamma = if (mode == .light) 0.78 else 1.08;
+        if (self.shared) |sh| {
+            sh.setThemeMode(mode);
+        }
     }
 
     pub fn toggleThemeMode(self: *UiContext) ThemeMode {
@@ -157,15 +313,18 @@ pub const UiContext = struct {
     /// Updates the platform font backend, clears the glyph atlas, invalidates cached text widths,
     /// and schedules a redraw so locale-specific CJK variants take effect immediately.
     pub fn setLocale(self: *UiContext, locale_tag: []const u8) void {
-        if (self.font_atlas.setLocale(locale_tag)) {
+        const sh = self.shared orelse return;
+        if (sh.setLocale(locale_tag)) {
             self.tree.invalidateTextCache();
+            self.synced_epoch = sh.text_cache_epoch;
             self.has_active_anim = true;
             window.requestRedraw();
         }
     }
 
     pub fn locale(self: *const UiContext) []const u8 {
-        return self.font_atlas.localeSlice();
+        const sh = self.shared orelse return "";
+        return sh.locale();
     }
 
     /// Steps a continuous micro-interaction value via `self.motion`, snapping on convergence
@@ -189,7 +348,7 @@ pub const UiContext = struct {
     }
 
     pub fn measureStyleText(self: *UiContext, text_style: TextStyle, text: []const u8) f32 {
-        return self.font_atlas.measureWidth(ui_render.slotForStyle(text_style), text);
+        return self.fontAtlas().measureWidth(ui_render.slotForStyle(text_style), text);
     }
 
     pub fn measureWrappedTextHeight(self: *UiContext, text_style: TextStyle, text: []const u8, max_w: f32) f32 {
@@ -199,7 +358,7 @@ pub const UiContext = struct {
             .caption => 15.0,
         };
         return renderer2d.Renderer2D.measureWrappedHeight(
-            &self.font_atlas,
+            self.fontAtlas(),
             ui_render.slotForStyle(text_style),
             text,
             max_w,
@@ -208,14 +367,26 @@ pub const UiContext = struct {
     }
 
     pub fn beginFrame(self: *UiContext, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void {
+        const sh = self.shared.?;
+        if (!self.owns_shared) {
+            self.theme_mode = sh.theme_mode;
+            self.theme = sh.theme;
+            self.strings = sh.strings;
+            self.motion = sh.motion;
+        } else {
+            sh.theme_mode = self.theme_mode;
+        }
         self.fb_w = @max(1, fb_w);
         self.fb_h = @max(1, fb_h);
         self.logical_w = @max(1.0, logical_w);
         self.logical_h = @max(1.0, logical_h);
         self.dpi_scale = @as(f32, @floatFromInt(self.fb_w)) / self.logical_w;
-        if (self.font_atlas.beginFrame() or self.font_atlas.setDpiScale(self.dpi_scale)) {
+        sh.prepareFrame(self.dpi_scale, self.owns_shared);
+        if (self.synced_epoch != sh.text_cache_epoch) {
             self.tree.invalidateTextCache();
+            self.synced_epoch = sh.text_cache_epoch;
         }
+        self.seen_reset_epoch = sh.atlas_reset_epoch;
         self.dt = dt;
         if (dt > 0.0) {
             const raw_ms = std.math.clamp(dt * 1000.0, 0.1, 250.0);
@@ -226,7 +397,6 @@ pub const UiContext = struct {
         self.has_active_anim = false;
         self.perf_overlay_active = false;
         self.top_chrome_h = 0.0;
-        self.renderer.text_gamma = if (self.theme_mode == .light) 0.78 else 1.08;
         self.toasts.tick(dt);
         self.hot_key = 0;
         self.first_focusable_key = 0;
@@ -257,9 +427,11 @@ pub const UiContext = struct {
         self.clip_depth = 1;
         self.clip_overflow = 0;
 
-        self.input.pollNativeIme();
+        if (self.owns_shared) {
+            self.input.pollNativeIme();
+        }
         self.tree.beginFrame(.{ .x = 0.0, .y = 0.0, .w = self.logical_w, .h = self.logical_h });
-        self.renderer.beginFrame(self.fb_w, self.fb_h, self.logical_w, self.logical_h);
+        sh.renderer.beginFrame(self.fb_w, self.fb_h, self.logical_w, self.logical_h);
     }
 
     /// Runs layout -> auto-prune -> builds 2D draw batches -> draws overlays on top -> uploads GPU buffers.
@@ -284,21 +456,26 @@ pub const UiContext = struct {
             self.tab_focused_key = 0;
         }
 
-        platform.setImeActive(
-            self.focused_key != 0 and self.ime_caret_valid,
-            self.ime_caret_x,
-            self.ime_caret_y,
-            self.ime_caret_h,
-        );
+        if (self.owns_shared) {
+            platform.setImeActive(
+                self.focused_key != 0 and self.ime_caret_valid,
+                self.ime_caret_x,
+                self.ime_caret_y,
+                self.ime_caret_h,
+            );
+        }
 
         self.tree.layoutTreeWithMeasure(self, UiContext.measureWrappedTextHeight);
         self.tree.pruneStaleNodes();
 
+        const atlas = self.fontAtlas();
+        const rend = self.renderer2dPtr();
+
         ui_render.renderTree(
             &self.tree,
             &self.theme,
-            &self.font_atlas,
-            &self.renderer,
+            atlas,
+            rend,
             self.dpi_scale,
             self.elapsed_time,
             self.blink_time,
@@ -307,7 +484,7 @@ pub const UiContext = struct {
 
         // Emit queued overlay texts, then modal backdrop/tree, then active popup/tooltip on top
         for (self.overlays[0..self.overlay_count]) |ov| {
-            self.renderer.pushText(&self.font_atlas, ui_render.slotForStyle(ov.text_style), ov.x, ov.y, ov.buf[0..ov.len], ov.color.r, ov.color.g, ov.color.b, ov.color.a);
+            rend.pushText(atlas, ui_render.slotForStyle(ov.text_style), ov.x, ov.y, ov.buf[0..ov.len], ov.color.r, ov.color.g, ov.color.b, ov.color.a);
         }
         // Track transient enter timestamps for modal, popup, and tooltip motion poses
         if (self.modal_active_this_frame and !self.modal_active_prev_frame) {
@@ -343,8 +520,8 @@ pub const UiContext = struct {
             ui_render.renderModalTree(
                 &self.tree,
                 &self.theme,
-                &self.font_atlas,
-                &self.renderer,
+                atlas,
+                rend,
                 self.logical_w,
                 self.logical_h,
                 self.dpi_scale,
@@ -362,7 +539,7 @@ pub const UiContext = struct {
                 .size_w = self.popup_menu.rect.w,
                 .size_h = self.popup_menu.rect.h,
             });
-            ui_render.renderPopupMenu(&self.popup_menu, &self.theme, &self.font_atlas, &self.renderer, self.dpi_scale, popup_pose);
+            ui_render.renderPopupMenu(&self.popup_menu, &self.theme, atlas, rend, self.dpi_scale, popup_pose);
         } else {
             if (self.open_popup_key != 0 and !self.popup_opened_this_frame) {
                 self.open_popup_key = 0;
@@ -378,18 +555,26 @@ pub const UiContext = struct {
                     .phase = .enter,
                     .elapsed = @max(0.0, self.elapsed_time - self.tooltip_open_time),
                 });
-                ui_render.renderTooltip(&self.tooltip_cmd, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale, tooltip_pose);
+                ui_render.renderTooltip(&self.tooltip_cmd, &self.theme, atlas, rend, self.logical_w, self.logical_h, self.dpi_scale, tooltip_pose);
             }
         }
         if (self.toasts.hasActive()) {
-            const toast_anim = ui_render.renderToasts(&self.toasts, &self.theme, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.dpi_scale, self.motion);
+            const toast_anim = ui_render.renderToasts(&self.toasts, &self.theme, atlas, rend, self.logical_w, self.logical_h, self.dpi_scale, self.motion);
             if (toast_anim) self.has_active_anim = true;
         }
         if (self.perf_overlay_active) {
-            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.strings, &self.font_atlas, &self.renderer, self.logical_w, self.logical_h, self.top_chrome_h);
+            ui_render.renderPerfOverlay(self.perfStats(), &self.theme, &self.strings, atlas, rend, self.logical_w, self.logical_h, self.top_chrome_h);
         }
 
-        self.renderer.upload(&self.font_atlas);
+        rend.upload(atlas);
+
+        // Promote mid-frame atlas shelf resets to shared epoch so sibling surfaces also redraw
+        if (atlas.was_reset_this_frame) {
+            const sh = self.shared.?;
+            sh.atlas_reset_epoch +%= 1;
+            sh.text_cache_epoch +%= 1;
+            atlas.was_reset_this_frame = false;
+        }
 
         if (!self.input.mouse_down) {
             self.active_key = 0;
@@ -399,7 +584,7 @@ pub const UiContext = struct {
 
     /// Submits batched 2D UI draw calls (call INSIDE sg.beginPass .. sg.endPass).
     pub fn render(self: *UiContext) void {
-        self.renderer.render(&self.font_atlas);
+        self.renderer2dPtr().render(self.fontAtlasConst());
     }
 
     pub fn pushHitClip(self: *UiContext, rect: Rect) void {
@@ -459,9 +644,13 @@ pub const UiContext = struct {
         return platform.hasPendingImeActivity();
     }
 
-    /// Returns true if an atlas reset occurred mid-frame, hover/active/toast animations are running, or Tab focus needs next-frame paint.
+    /// Returns true if an atlas reset occurred since this surface's last frame, hover/active/toast animations are running, or Tab focus needs next-frame paint.
     pub fn needsRedraw(self: *const UiContext) bool {
-        return self.font_atlas.was_reset_this_frame or self.has_active_anim or self.toasts.hasActive() or self.tab_focused_key != 0;
+        const atlas_reset = if (self.shared) |sh|
+            (self.seen_reset_epoch != sh.atlas_reset_epoch or sh.font_atlas.was_reset_this_frame)
+        else
+            false;
+        return atlas_reset or self.has_active_anim or self.toasts.hasActive() or self.tab_focused_key != 0;
     }
 
     pub fn beginDisabled(self: *UiContext, disabled: bool) void {
@@ -535,6 +724,8 @@ pub const UiContext = struct {
     pub fn perfStats(self: *const UiContext) widgets.display.PerfStats {
         const st = self.tree.prev_stats;
         const ms = @max(0.1, self.frame_ms_avg);
+        const rend = self.renderer2dConst();
+        const atlas = self.fontAtlasConst();
         return .{
             .fps = 1000.0 / ms,
             .frame_ms = ms,
@@ -543,11 +734,11 @@ pub const UiContext = struct {
             .dpi_scale = self.dpi_scale,
             .active_nodes = st.active_nodes,
             .free_nodes = st.free_list_len,
-            .quads = self.renderer.prev_quad_count,
-            .batches = self.renderer.prev_batch_count,
+            .quads = rend.prev_quad_count,
+            .batches = rend.prev_batch_count,
             .text_cache_hit_pct = st.textCacheHitRate(),
-            .atlas_glyphs = self.font_atlas.glyphCount(),
-            .atlas_usage_pct = self.font_atlas.atlasUsagePercent(),
+            .atlas_glyphs = atlas.glyphCount(),
+            .atlas_usage_pct = atlas.atlasUsagePercent(),
         };
     }
 
@@ -767,6 +958,9 @@ pub const UiContext = struct {
     pub fn slider(self: *UiContext, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool {
         return widgets.controls.slider(self, label_with_salt, value, min_val, max_val);
     }
+    pub fn sliderInt(self: *UiContext, label_with_salt: []const u8, value: *i32, min_val: i32, max_val: i32) bool {
+        return widgets.controls.sliderInt(self, label_with_salt, value, min_val, max_val);
+    }
     pub fn select(self: *UiContext, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool {
         return widgets.select.select(self, label_with_salt, items, active_idx);
     }
@@ -803,6 +997,60 @@ test "Rect.containsPoint checks inclusive bounds" {
     try std.testing.expect(r.containsPoint(50, 35));
     try std.testing.expect(!r.containsPoint(9.9, 30));
     try std.testing.expect(!r.containsPoint(110.1, 30));
+}
+
+test "SharedUiResources serves multiple SurfaceContexts with independent capacities and epoch sync" {
+    var shared: SharedUiResources = .{};
+    try std.testing.expect(shared.setupCpuOnly(1.0));
+    defer shared.shutdown();
+
+    var titlebar = try SurfaceContext.initShared(&shared, std.testing.allocator, 32);
+    defer titlebar.deinitSurface();
+    var taskbar = try SurfaceContext.initShared(&shared, std.testing.allocator, 128);
+    defer taskbar.deinitSurface();
+
+    try std.testing.expectEqual(@as(usize, 32), titlebar.tree.capacity());
+    try std.testing.expectEqual(@as(usize, 128), taskbar.tree.capacity());
+    try std.testing.expect(titlebar.fontAtlas() == taskbar.fontAtlas());
+    try std.testing.expect(titlebar.renderer2dPtr() == taskbar.renderer2dPtr());
+
+    // Render frame on titlebar
+    titlebar.beginFrame(400, 28, 400.0, 28.0, 1.0 / 60.0);
+    titlebar.label("tb_title", "Window Title", .body, false);
+    titlebar.endFrame();
+    try std.testing.expect(shared.renderer.vertexSlice().len > 0);
+    try std.testing.expect(shared.renderer.batchSlice().len > 0);
+
+    // Dirty atlas rows are consumable by external GLES3 backend
+    const dirty = shared.font_atlas.takeDirtyRows();
+    try std.testing.expect(dirty != null);
+    try std.testing.expect(shared.font_atlas.takeDirtyRows() == null);
+
+    // Changing shared theme & locale propagates to sibling surface and bumps its text_cache_epoch
+    const prev_epoch = taskbar.tree.text_cache_epoch;
+    shared.setThemeMode(.light);
+    try std.testing.expect(shared.setLocale("ja"));
+
+    taskbar.beginFrame(1920, 40, 1920.0, 40.0, 1.0 / 60.0);
+    try std.testing.expectEqual(ThemeMode.light, taskbar.theme_mode);
+    try std.testing.expect(taskbar.tree.text_cache_epoch != prev_epoch);
+    taskbar.label("task_1", "Terminal", .body, false);
+    taskbar.endFrame();
+
+    // Mixed-DPI multi-surface: 2.0x surface raises shared max_dpi_scale (no double-bump in endFrame);
+    // subsequent 1.0x surface must NOT thrash/reset atlas.
+    const epoch_before_2x = shared.atlas_reset_epoch;
+    titlebar.beginFrame(800, 56, 400.0, 28.0, 1.0 / 60.0); // 2.0x
+    titlebar.endFrame();
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), shared.max_dpi_scale, 1e-4);
+    try std.testing.expectEqual(epoch_before_2x + 1, shared.atlas_reset_epoch);
+    try std.testing.expect(!titlebar.needsRedraw());
+    const epoch_at_2x = shared.atlas_reset_epoch;
+
+    taskbar.beginFrame(1920, 40, 1920.0, 40.0, 1.0 / 60.0); // 1.0x
+    taskbar.endFrame();
+    try std.testing.expectEqual(epoch_at_2x, shared.atlas_reset_epoch);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), shared.font_atlas.dpi_scale, 1e-4);
 }
 
 test {

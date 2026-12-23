@@ -3,6 +3,7 @@ const sokol = @import("sokol");
 const font_atlas = @import("font_atlas.zig");
 const platform = @import("platform/platform.zig");
 const window = @import("platform/window.zig");
+const ui_tree = @import("ui_tree.zig");
 
 pub const InputState = struct {
     mouse_x: f32 = 0.0,
@@ -210,11 +211,7 @@ pub const InputState = struct {
     }
 };
 
-pub fn clampToUtf8Boundary(slice: []const u8, pos: usize) usize {
-    var i = @min(pos, slice.len);
-    while (i > 0 and i < slice.len and (slice[i] & 0xC0) == 0x80) : (i -= 1) {}
-    return i;
-}
+pub const clampToUtf8Boundary = ui_tree.clampToUtf8Boundary;
 
 pub fn prevUtf8Boundary(slice: []const u8, pos: usize) usize {
     const start = @min(pos, slice.len);

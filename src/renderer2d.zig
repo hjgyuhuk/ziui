@@ -57,7 +57,7 @@ pub const ScissorRect = struct {
     }
 };
 
-const DrawBatch = struct {
+pub const DrawBatch = struct {
     first_quad: u32 = 0,
     quad_count: u32 = 0,
     scissor: ScissorRect = .{},
@@ -190,6 +190,7 @@ pub const Renderer2D = struct {
     pip: sg.Pipeline = .{},
     vbuf: sg.Buffer = .{},
     ibuf: sg.Buffer = .{},
+    gpu_managed: bool = false,
     ready: bool = false,
 
     fb_w: i32 = 1,
@@ -209,6 +210,7 @@ pub const Renderer2D = struct {
     current_scissor: ScissorRect = .{},
     text_gamma: f32 = 1.08,
     overflow_warned: bool = false,
+    batch_overflow_warned: bool = false,
     uploaded: bool = false,
 
     pub fn setup(self: *Renderer2D) bool {
@@ -339,16 +341,39 @@ pub const Renderer2D = struct {
         };
 
         self.pip = sg.makePipeline(pip_desc);
+        self.gpu_managed = true;
         self.ready = true;
         return true;
     }
 
+    /// Initializes CPU-side vertex/batch buffers without creating Sokol GPU objects.
+    /// Used by external GPU backends (such as the Linux GLES3/EGL multi-surface renderer).
+    pub fn setupCpuOnly(self: *Renderer2D) bool {
+        const verts = std.heap.c_allocator.alloc(Vertex2D, max_vertices) catch return false;
+        self.verts = verts;
+        self.gpu_managed = false;
+        self.ready = true;
+        return true;
+    }
+
+    pub fn vertexSlice(self: *const Renderer2D) []const Vertex2D {
+        const verts = self.verts orelse return &.{};
+        return verts[0 .. @as(usize, self.quad_count) * 4];
+    }
+
+    pub fn batchSlice(self: *const Renderer2D) []const DrawBatch {
+        return self.batches[0..self.batch_count];
+    }
+
     pub fn shutdown(self: *Renderer2D) void {
         if (self.ready) {
-            sg.destroyPipeline(self.pip);
-            sg.destroyShader(self.shd);
-            sg.destroyBuffer(self.ibuf);
-            sg.destroyBuffer(self.vbuf);
+            if (self.gpu_managed) {
+                sg.destroyPipeline(self.pip);
+                sg.destroyShader(self.shd);
+                sg.destroyBuffer(self.ibuf);
+                sg.destroyBuffer(self.vbuf);
+            }
+            self.gpu_managed = false;
             self.ready = false;
         }
         if (self.verts) |v| {
@@ -367,6 +392,7 @@ pub const Renderer2D = struct {
         self.quad_count = 0;
         self.batch_count = 0;
         self.overflow_warned = false;
+        self.batch_overflow_warned = false;
         self.uploaded = false;
         const full = ScissorRect{ .x = 0, .y = 0, .w = self.fb_w, .h = self.fb_h };
         self.scissor_stack[0] = full;
@@ -414,7 +440,10 @@ pub const Renderer2D = struct {
                 return last;
             }
         }
-        if (self.batch_count >= max_batches) return null;
+        if (self.batch_count >= max_batches) {
+            self.warnBatchOverflow();
+            return null;
+        }
         const b = &self.batches[self.batch_count];
         b.* = .{
             .first_quad = self.quad_count,
@@ -432,6 +461,13 @@ pub const Renderer2D = struct {
         if (@import("builtin").optimize == .debug and !self.overflow_warned) {
             self.overflow_warned = true;
             std.log.warn("ziui Renderer2D exceeded max_quads ({d}); subsequent quads dropped", .{max_quads});
+        }
+    }
+
+    fn warnBatchOverflow(self: *Renderer2D) void {
+        if (@import("builtin").optimize == .debug and !self.batch_overflow_warned) {
+            self.batch_overflow_warned = true;
+            std.log.warn("ziui Renderer2D exceeded max_batches ({d}); subsequent batches dropped", .{max_batches});
         }
     }
 
@@ -485,6 +521,24 @@ pub const Renderer2D = struct {
     pub fn pushImage(self: *Renderer2D, x: f32, y: f32, w: f32, h: f32, view: sg.View, sampler: sg.Sampler) void {
         if (w <= 0.0 or h <= 0.0 or view.id == 0 or sampler.id == 0) return;
         self.pushTexturedQuad(x, y, x + w, y + h, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, view, sampler, true);
+    }
+
+    /// Pushes a UV sub-region of a shared RGBA8 texture atlas (e.g. `IconAtlas`) into a single draw batch.
+    pub fn pushImageRegion(
+        self: *Renderer2D,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv_x0: f32,
+        uv_y0: f32,
+        uv_x1: f32,
+        uv_y1: f32,
+        view: sg.View,
+        sampler: sg.Sampler,
+    ) void {
+        if (w <= 0.0 or h <= 0.0 or view.id == 0) return;
+        self.pushTexturedQuad(x, y, x + w, y + h, uv_x0, uv_y0, uv_x1, uv_y1, 0xFFFFFFFF, view, sampler, true);
     }
 
     pub fn pushFilledRect(self: *Renderer2D, x: f32, y: f32, w: f32, h: f32, r: f32, g: f32, b: f32, a: f32) void {
@@ -775,7 +829,7 @@ pub const Renderer2D = struct {
 
     /// Uploads vertex buffer & any dirty glyph atlas rows BEFORE sg.beginPass().
     pub fn upload(self: *Renderer2D, atlas: *font_atlas.FontAtlas) void {
-        if (!self.ready) return;
+        if (!self.ready or !self.gpu_managed) return;
         atlas.flushIfDirty();
         if (self.quad_count == 0 or self.uploaded) return;
         const verts = self.verts orelse return;
@@ -789,7 +843,7 @@ pub const Renderer2D = struct {
 
     /// Issues batched draw calls INSIDE sg.beginPass() .. sg.endPass().
     pub fn render(self: *Renderer2D, atlas: *const font_atlas.FontAtlas) void {
-        if (!self.ready or !atlas.ready or self.quad_count == 0 or self.batch_count == 0) return;
+        if (!self.ready or !self.gpu_managed or !atlas.ready or self.quad_count == 0 or self.batch_count == 0) return;
 
         sg.applyViewport(0, 0, self.fb_w, self.fb_h, true);
         sg.applyPipeline(self.pip);

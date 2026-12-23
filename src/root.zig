@@ -13,6 +13,8 @@ pub const window = @import("platform/window.zig");
 pub const motion = @import("motion/motion.zig");
 
 pub const Context = ui.UiContext;
+pub const SharedUiResources = ui.SharedUiResources;
+pub const SurfaceContext = ui.SurfaceContext;
 pub const MotionEngine = motion.MotionEngine;
 pub const Event = window.Event;
 pub const EventType = window.EventType;

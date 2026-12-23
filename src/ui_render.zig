@@ -268,9 +268,14 @@ fn renderNode(
 
             const slot = slotForStyle(node.spec.text_style);
             const text_area_w = if (node.spec.has_dropdown) @max(0.0, rect.w - 14.0) else rect.w;
-            const px = rect.x + (text_area_w - node.cached_text_w) * 0.5;
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
-            renderer.pushText(atlas, slot, px, py, node.textSlice(), fg.r, fg.g, fg.b, fg.a);
+            if (node.cached_text_w > text_area_w - 4.0) {
+                const inner_text_w = @max(0.0, text_area_w - 12.0);
+                renderer.pushTextEllipsis(atlas, slot, rect.x + 6.0, py, inner_text_w, node.textSlice(), fg.r, fg.g, fg.b, fg.a);
+            } else {
+                const px = rect.x + (text_area_w - node.cached_text_w) * 0.5;
+                renderer.pushText(atlas, slot, px, py, node.textSlice(), fg.r, fg.g, fg.b, fg.a);
+            }
 
             if (node.spec.has_dropdown) {
                 const cx = rect.x + rect.w - 10.0;
@@ -542,9 +547,10 @@ fn renderNode(
             drawFilledRect(renderer, rect, bg);
             drawRectOutline(renderer, rect, border);
 
+            const slot = slotForStyle(node.spec.text_style);
             const px = rect.x + (rect.w - node.cached_text_w) * 0.5;
-            const py = rect.y + (rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
-            renderer.pushText(atlas, .caption, px, py, node.textSlice(), c.r, c.g, c.b, 1.0);
+            const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
+            renderer.pushText(atlas, slot, px, py, node.textSlice(), c.r, c.g, c.b, 1.0);
         },
         .image_box => {
             if (node.img_view_id != 0 and node.img_sampler_id != 0) {

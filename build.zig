@@ -88,6 +88,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    if (target.result.os.tag == .linux) demo_exe.linker_allow_shlib_undefined = true;
     b.installArtifact(demo_exe);
 
     const run_cmd = b.addRunArtifact(demo_exe);
@@ -114,6 +115,7 @@ pub fn build(b: *std.Build) void {
                 },
             }),
         });
+        if (target.result.os.tag == .linux) viewer_exe.linker_allow_shlib_undefined = true;
         b.installArtifact(viewer_exe);
 
         const run_viewer_cmd = b.addRunArtifact(viewer_exe);
@@ -128,6 +130,7 @@ pub fn build(b: *std.Build) void {
     const lib_tests = b.addTest(.{
         .root_module = ziui_mod,
     });
+    if (target.result.os.tag == .linux) lib_tests.linker_allow_shlib_undefined = true;
     const run_lib_tests = b.addRunArtifact(lib_tests);
 
     const test_step = b.step("test", "Run ziui unit tests");

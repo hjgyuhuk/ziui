@@ -343,7 +343,11 @@ void ziui_macos_ime_poll(
         size_t n = clamp_utf8_len(g_ime_view->commit_buf, g_ime_view->commit_len, commit_cap);
         memcpy(out_commit_utf8, g_ime_view->commit_buf, n);
         *out_commit_len = n;
-        g_ime_view->commit_len = 0;
+        size_t rem = g_ime_view->commit_len - n;
+        if (rem > 0) {
+            memmove(g_ime_view->commit_buf, g_ime_view->commit_buf + n, rem);
+        }
+        g_ime_view->commit_len = rem;
     }
 
     if (g_ime_view->preedit_len > 0 && out_preedit_utf8 && preedit_cap > 0) {

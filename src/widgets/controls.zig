@@ -1,3 +1,4 @@
+const std = @import("std");
 const ui = @import("../ui.zig");
 const ui_tree = @import("../ui_tree.zig");
 const style = @import("../style.zig");
@@ -229,17 +230,21 @@ pub fn stepperInt(ctx: *UiContext, label_with_salt: []const u8, value: *i32, min
     return changed;
 }
 
-pub fn slider(ctx: *UiContext, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool {
+const SliderTrackResult = struct {
+    idx: ui_tree.NodeIdx,
+    drag_norm: ?f32 = null,
+};
+
+fn acquireSliderTrack(ctx: *UiContext, label_with_salt: []const u8, fraction: f32) SliderTrackResult {
     const idx = ctx.tree.acquireNode(label_with_salt, .{
         .kind = .slider,
         .size_x = .{ .grow = 1.0 },
         .size_y = .{ .pixels = 34.0 },
         .text_style = .body,
-        .fraction = style.normalizeRange(value.*, min_val, max_val),
+        .fraction = fraction,
     });
     ctx.tree.syncTextCache(idx, ui_tree.visibleLabel(label_with_salt), .body, ctx, UiContext.measureStyleText);
 
-    var changed = false;
     if (idx != ui_tree.null_node) {
         const node = &ctx.tree.nodes[idx];
         const hit_rect = Rect{
@@ -250,18 +255,51 @@ pub fn slider(ctx: *UiContext, label_with_salt: []const u8, value: *f32, min_val
         };
         const sig = ctx.interactWithNode(idx, hit_rect);
         if (sig.dragging and node.rect.w > 1.0) {
-            const norm = style.normalizeRange(ctx.input.mouse_x, node.rect.x, node.rect.x + node.rect.w);
-            const next_val = style.lerp(min_val, max_val, norm);
-            if (@abs(next_val - value.*) > 1e-5) {
-                value.* = next_val;
-                changed = true;
-            }
-            node.spec.fraction = style.normalizeRange(value.*, min_val, max_val);
+            return .{
+                .idx = idx,
+                .drag_norm = style.normalizeRange(ctx.input.mouse_x, node.rect.x, node.rect.x + node.rect.w),
+            };
         }
+    }
+    return .{ .idx = idx };
+}
+
+pub fn slider(ctx: *UiContext, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool {
+    const track = acquireSliderTrack(ctx, label_with_salt, style.normalizeRange(value.*, min_val, max_val));
+    var changed = false;
+    if (track.drag_norm) |norm| {
+        const next_val = style.lerp(min_val, max_val, norm);
+        if (@abs(next_val - value.*) > 1e-5) {
+            value.* = next_val;
+            changed = true;
+        }
+        ctx.tree.nodes[track.idx].spec.fraction = style.normalizeRange(value.*, min_val, max_val);
     }
 
     var val_buf: [24]u8 = undefined;
     const val_str = style.formatLabel(&val_buf, "{d:.2}", .{value.*}, "0.00");
-    ctx.tree.syncValueCache(idx, val_str, .body, ctx, UiContext.measureStyleText);
+    ctx.tree.syncValueCache(track.idx, val_str, .body, ctx, UiContext.measureStyleText);
+    return changed;
+}
+
+pub fn sliderInt(ctx: *UiContext, label_with_salt: []const u8, value: *i32, min_val: i32, max_val: i32) bool {
+    const min_f: f32 = @floatFromInt(min_val);
+    const max_f: f32 = @floatFromInt(max_val);
+    const cur_f: f32 = @floatFromInt(std.math.clamp(value.*, min_val, max_val));
+    const track = acquireSliderTrack(ctx, label_with_salt, style.normalizeRange(cur_f, min_f, max_f));
+
+    var changed = false;
+    if (track.drag_norm) |norm| {
+        const next_i: i32 = std.math.clamp(@as(i32, @intFromFloat(@round(style.lerp(min_f, max_f, norm)))), min_val, max_val);
+        if (next_i != value.*) {
+            value.* = next_i;
+            changed = true;
+        }
+        ctx.tree.nodes[track.idx].spec.fraction = style.normalizeRange(@as(f32, @floatFromInt(value.*)), min_f, max_f);
+    }
+
+    var val_buf: [24]u8 = undefined;
+    const val_str = style.formatLabel(&val_buf, "{d}", .{value.*}, "0");
+    ctx.tree.syncValueCache(track.idx, val_str, .body, ctx, UiContext.measureStyleText);
     return changed;
 }

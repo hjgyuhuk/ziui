@@ -40,6 +40,7 @@ pub fn decodeUtf8Codepoint(bytes: []const u8, seq_len: u3) !u21 {
 const GlyphCache = struct {
     const cap: usize = 4096;
     const mask: usize = cap - 1;
+    const max_load: u32 = (cap * 3) / 4;
 
     keys: [cap]u32 = @splat(0),
     vals: [cap]Glyph = @splat(.{}),
@@ -102,9 +103,16 @@ pub const FontAtlas = struct {
     dirty_y0: i32 = atlas_dim,
     dirty_y1: i32 = 0,
     was_reset_this_frame: bool = false,
+    gpu_managed: bool = false,
     ready: bool = false,
     locale_buf: [32]u8 = undefined,
     locale_len: u8 = 0,
+
+    pub const DirtyRowRange = struct {
+        y0: i32,
+        y1: i32,
+        pixels: []const u8,
+    };
 
     pub fn glyphCount(self: *const FontAtlas) u32 {
         return self.cache.count;
@@ -154,16 +162,52 @@ pub const FontAtlas = struct {
         self.dirty = false;
         self.dirty_y0 = atlas_dim;
         self.dirty_y1 = 0;
+        self.gpu_managed = true;
         self.ready = true;
         return true;
     }
 
+    /// Initializes CPU-side glyph rasterization and shelf packing without creating Sokol GPU objects.
+    /// Used by external GPU backends (such as the Linux GLES3/EGL multi-surface renderer).
+    pub fn setupCpuOnly(self: *FontAtlas, sizes_logical: [slot_count]f32, dpi_scale: f32) bool {
+        self.sizes_logical = sizes_logical;
+        const gray = std.heap.c_allocator.alloc(u8, atlas_pixel_count) catch return false;
+        self.gray_pixels = gray;
+        self.resetPacking(dpi_scale);
+        self.gpu_managed = false;
+        self.ready = true;
+        return true;
+    }
+
+    /// Returns the dirty row band and resets the dirty marker for external GPU texture uploads.
+    pub fn takeDirtyRows(self: *FontAtlas) ?DirtyRowRange {
+        if (!self.ready or !self.dirty) return null;
+        const gray = self.gray_pixels orelse return null;
+        const y0 = std.math.clamp(self.dirty_y0, 0, atlas_dim);
+        const y1 = std.math.clamp(self.dirty_y1, y0, atlas_dim);
+        self.dirty = false;
+        self.dirty_y0 = atlas_dim;
+        self.dirty_y1 = 0;
+        if (y1 <= y0) return null;
+        const w_u: usize = @intCast(atlas_dim);
+        const start = @as(usize, @intCast(y0)) * w_u;
+        const end = @as(usize, @intCast(y1)) * w_u;
+        return .{
+            .y0 = y0,
+            .y1 = y1,
+            .pixels = gray[start..end],
+        };
+    }
+
     pub fn shutdown(self: *FontAtlas) void {
         if (self.ready) {
-            sg.destroyBuffer(self.staging_buf);
-            sg.destroySampler(self.sampler);
-            sg.destroyView(self.view);
-            sg.destroyImage(self.image);
+            if (self.gpu_managed) {
+                sg.destroyBuffer(self.staging_buf);
+                sg.destroySampler(self.sampler);
+                sg.destroyView(self.view);
+                sg.destroyImage(self.image);
+            }
+            self.gpu_managed = false;
             self.ready = false;
         }
         if (self.gray_pixels) |pixels| {
@@ -263,7 +307,7 @@ pub const FontAtlas = struct {
 
     /// Uploads only the dirty row band into the persistent GPU texture (outside render pass).
     pub fn flushIfDirty(self: *FontAtlas) void {
-        if (!self.ready or !self.dirty) return;
+        if (!self.ready or !self.gpu_managed or !self.dirty) return;
         const gray = self.gray_pixels orelse return;
 
         const y0 = std.math.clamp(self.dirty_y0, 0, atlas_dim);
@@ -299,25 +343,41 @@ pub const FontAtlas = struct {
         self.dirty_y1 = 0;
     }
 
+    const GlyphLookup = union(enum) {
+        ok: Glyph,
+        rasterize_failed,
+        atlas_full,
+    };
+
     pub fn ensureGlyph(self: *FontAtlas, slot: FontSlot, cp: u21) ?Glyph {
         if (self.cache.get(slot, cp)) |g| return g;
-        if (self.ensureGlyphNoReset(slot, cp)) |g| return g;
+        switch (self.ensureGlyphNoReset(slot, cp)) {
+            .ok => |g| return g,
+            .rasterize_failed => return null,
+            .atlas_full => {},
+        }
 
-        // Atlas shelf full: reset atlas & cache cleanly instead of caching an invisible glyph
+        // Atlas shelf or cache full: reset atlas & cache cleanly instead of caching an invisible glyph
         self.resetPacking(self.dpi_scale);
         self.was_reset_this_frame = true;
-        return self.ensureGlyphNoReset(slot, cp);
+        return switch (self.ensureGlyphNoReset(slot, cp)) {
+            .ok => |g| g,
+            else => null,
+        };
     }
 
-    fn ensureGlyphNoReset(self: *FontAtlas, slot: FontSlot, cp: u21) ?Glyph {
-        if (self.cache.get(slot, cp)) |g| return g;
-        const gray = self.gray_pixels orelse return null;
+    fn ensureGlyphNoReset(self: *FontAtlas, slot: FontSlot, cp: u21) GlyphLookup {
+        if (self.cache.get(slot, cp)) |g| return .{ .ok = g };
+        const gray = self.gray_pixels orelse return .rasterize_failed;
+        if (self.cache.count >= GlyphCache.max_load) return .atlas_full;
 
         var scratch: [glyph_scratch_bytes]u8 = undefined;
         var info: font_backend.GlyphBitmapInfo = .{};
         const size_px = self.font_sizes_px[@backingInt(slot)];
         if (!font_backend.rasterizeGlyph(size_px, cp, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info)) {
-            return null;
+            // Cache zero-width placeholder so missing/oversized codepoints never trigger per-frame atlas resets
+            self.cache.put(slot, cp, .{});
+            return .rasterize_failed;
         }
 
         var glyph = Glyph{
@@ -333,7 +393,7 @@ pub const FontAtlas = struct {
             }
             if (self.pack_y + info.height + pad > atlas_dim) {
                 // Signal caller that atlas is full; do NOT poison cache with empty glyph
-                return null;
+                return .atlas_full;
             }
 
             const gw_u: usize = @intCast(info.width);
@@ -369,7 +429,7 @@ pub const FontAtlas = struct {
         }
 
         self.cache.put(slot, cp, glyph);
-        return glyph;
+        return .{ .ok = glyph };
     }
 
     pub fn ascentLogical(self: *const FontAtlas, slot: FontSlot) f32 {

@@ -1105,6 +1105,11 @@ static void data_source_send(void *data, struct wl_data_source *source, const ch
     (void)source;
     (void)mime_type;
     ZiuiWlState *st = (ZiuiWlState *)data;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    int64_t deadline_ms = monotonic_now_ms() + 500;
     size_t offset = 0;
     while (offset < st->clip_write_len) {
         ssize_t n = write(fd, st->clip_write_buf + offset, st->clip_write_len - offset);
@@ -1112,6 +1117,16 @@ static void data_source_send(void *data, struct wl_data_source *source, const ch
             offset += (size_t)n;
         } else if (n < 0 && errno == EINTR) {
             continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t rem = deadline_ms - monotonic_now_ms();
+            if (rem <= 0) break;
+            int wait_ms = (rem > 100) ? 100 : (int)rem;
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+            int pr = poll(&pfd, 1, wait_ms);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                break;
+            }
         } else {
             break;
         }
