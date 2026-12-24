@@ -14,6 +14,7 @@
 #define ZIUI_MAX_QUADS 16000
 #define ZIUI_MAX_VERTICES (ZIUI_MAX_QUADS * 4)
 #define ZIUI_MAX_INDICES (ZIUI_MAX_QUADS * 6)
+#define ZIUI_MAX_SDF_RECTS 4096
 #define ZIUI_ATLAS_DIM 1024
 
 typedef struct {
@@ -21,6 +22,15 @@ typedef struct {
     float u, v;
     uint32_t rgba;
 } ZiuiGlesVertex;
+
+typedef struct {
+    float x, y, w, h;
+    uint8_t radii[4];
+    float border_w;
+    float softness;
+    uint32_t fill_rgba;
+    uint32_t border_rgba;
+} ZiuiGlesSdfRect;
 
 typedef struct {
     uint32_t first_quad;
@@ -31,7 +41,8 @@ typedef struct {
     int32_t sc_h;
     uint32_t gl_tex_id; /* 0 = default R8 font atlas */
     uint8_t is_rgba;
-    uint8_t _pad[3];
+    uint8_t kind; /* 0 = quad, 1 = sdf_rect */
+    uint8_t _pad[2];
 } ZiuiGlesBatch;
 
 static struct {
@@ -39,11 +50,16 @@ static struct {
     GLuint vao;
     GLuint vbo;
     GLuint ibo;
+    GLuint sdf_program;
+    GLuint sdf_vao;
+    GLuint sdf_unit_vbo;
+    GLuint sdf_inst_vbo;
     GLuint atlas_tex;
     GLuint icon_atlas_tex;
     GLint loc_screen;
     GLint loc_fs_mode;
     GLint loc_tex;
+    GLint loc_sdf_screen;
     bool ready;
 } g_gl;
 
@@ -75,6 +91,71 @@ static const char *k_fs_src =
     "    float a = step(1e-4, s.r) * pow(max(s.r, 1e-4), u_fs_mode.y);\n"
     "    vec4 mask = mix(vec4(1.0, 1.0, 1.0, a), s, u_fs_mode.x);\n"
     "    frag_color = v_color * mask;\n"
+    "}\n";
+
+static const char *k_sdf_vs_src =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "layout(location=0) in vec2 a_unit_pos;\n"
+    "layout(location=1) in vec4 a_rect;\n"
+    "layout(location=2) in vec4 a_radii;\n"
+    "layout(location=3) in vec2 a_params;\n"
+    "layout(location=4) in vec4 a_fill_col;\n"
+    "layout(location=5) in vec4 a_border_col;\n"
+    "uniform vec4 u_screen;\n"
+    "out vec2 v_local_p;\n"
+    "out vec2 v_half_size;\n"
+    "out vec4 v_radii;\n"
+    "out vec3 v_params;\n"
+    "out vec4 v_fill_col;\n"
+    "out vec4 v_border_col;\n"
+    "void main() {\n"
+    "    vec2 hs = a_rect.zw * 0.5;\n"
+    "    vec2 center = a_rect.xy + hs;\n"
+    "    float pad = a_params.y + 1.0;\n"
+    "    vec2 p = (a_unit_pos - 0.5) * (a_rect.zw + 2.0 * pad);\n"
+    "    vec2 sp = center + p;\n"
+    "    gl_Position = vec4(sp.x * u_screen.x * 2.0 - 1.0, 1.0 - sp.y * u_screen.y * 2.0, 0.0, 1.0);\n"
+    "    v_local_p = p;\n"
+    "    v_half_size = hs;\n"
+    "    v_radii = a_radii * 255.0;\n"
+    "    v_params = vec3(a_params.x, a_params.y, max(u_screen.z, 0.25));\n"
+    "    v_fill_col = a_fill_col;\n"
+    "    v_border_col = a_border_col;\n"
+    "}\n";
+
+static const char *k_sdf_fs_src =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec2 v_local_p;\n"
+    "in vec2 v_half_size;\n"
+    "in vec4 v_radii;\n"
+    "in vec3 v_params;\n"
+    "in vec4 v_fill_col;\n"
+    "in vec4 v_border_col;\n"
+    "out vec4 frag_color;\n"
+    "void main() {\n"
+    "    vec2 p = v_local_p;\n"
+    "    vec2 hs = v_half_size;\n"
+    "    vec2 r_lr = (p.x > 0.0) ? vec2(v_radii.y, v_radii.z) : vec2(v_radii.x, v_radii.w);\n"
+    "    float rad = min((p.y > 0.0) ? r_lr.y : r_lr.x, min(hs.x, hs.y));\n"
+    "    vec2 q = abs(p) - hs + rad;\n"
+    "    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;\n"
+    "    float border_w = v_params.x;\n"
+    "    float softness = v_params.y;\n"
+    "    float aa = v_params.z;\n"
+    "    float is_soft = step(0.001, softness);\n"
+    "    float edge0 = mix(-aa, -softness * 0.35, is_soft);\n"
+    "    float edge1 = mix(aa, softness, is_soft);\n"
+    "    float outer_a = 1.0 - smoothstep(edge0, edge1, d);\n"
+    "    outer_a = mix(outer_a, outer_a * outer_a, is_soft);\n"
+    "    float has_border = step(0.001, border_w);\n"
+    "    float border_t = has_border * smoothstep(-border_w - aa, -border_w + aa, d);\n"
+    "    float out_a = mix(v_fill_col.a, v_border_col.a, border_t);\n"
+    "    vec3 out_rgb = (out_a > 1e-4)\n"
+    "        ? mix(v_fill_col.rgb * v_fill_col.a, v_border_col.rgb * v_border_col.a, border_t) / out_a\n"
+    "        : v_border_col.rgb;\n"
+    "    frag_color = vec4(out_rgb, out_a * outer_a);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *src) {
@@ -159,6 +240,73 @@ bool ziui_gles3_init(void) {
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ZiuiGlesVertex), (const void *)offsetof(ZiuiGlesVertex, rgba));
     glBindVertexArray(0);
 
+    /* Instanced SDF rounded-rect pipeline */
+    GLuint sdf_vs = compile_shader(GL_VERTEX_SHADER, k_sdf_vs_src);
+    GLuint sdf_fs = compile_shader(GL_FRAGMENT_SHADER, k_sdf_fs_src);
+    if (!sdf_vs || !sdf_fs) {
+        if (sdf_vs) glDeleteShader(sdf_vs);
+        if (sdf_fs) glDeleteShader(sdf_fs);
+        glDeleteBuffers(1, &g_gl.ibo);
+        glDeleteBuffers(1, &g_gl.vbo);
+        glDeleteVertexArrays(1, &g_gl.vao);
+        glDeleteProgram(g_gl.program);
+        g_gl.ibo = 0;
+        g_gl.vbo = 0;
+        g_gl.vao = 0;
+        g_gl.program = 0;
+        return false;
+    }
+    GLuint sdf_prog = glCreateProgram();
+    glAttachShader(sdf_prog, sdf_vs);
+    glAttachShader(sdf_prog, sdf_fs);
+    glLinkProgram(sdf_prog);
+    glDeleteShader(sdf_vs);
+    glDeleteShader(sdf_fs);
+    GLint sdf_linked = 0;
+    glGetProgramiv(sdf_prog, GL_LINK_STATUS, &sdf_linked);
+    if (!sdf_linked) {
+        glDeleteProgram(sdf_prog);
+        glDeleteBuffers(1, &g_gl.ibo);
+        glDeleteBuffers(1, &g_gl.vbo);
+        glDeleteVertexArrays(1, &g_gl.vao);
+        glDeleteProgram(g_gl.program);
+        g_gl.ibo = 0;
+        g_gl.vbo = 0;
+        g_gl.vao = 0;
+        g_gl.program = 0;
+        return false;
+    }
+    g_gl.sdf_program = sdf_prog;
+    g_gl.loc_sdf_screen = glGetUniformLocation(sdf_prog, "u_screen");
+
+    static const float k_unit_quad[8] = { 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f };
+    glGenVertexArrays(1, &g_gl.sdf_vao);
+    glBindVertexArray(g_gl.sdf_vao);
+
+    glGenBuffers(1, &g_gl.sdf_unit_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g_gl.sdf_unit_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(k_unit_quad), k_unit_quad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (const void *)0);
+    glVertexAttribDivisor(0, 0);
+
+    glGenBuffers(1, &g_gl.sdf_inst_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g_gl.sdf_inst_vbo);
+    glBufferData(GL_ARRAY_BUFFER, ZIUI_MAX_SDF_RECTS * sizeof(ZiuiGlesSdfRect), NULL, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(1);
+    glVertexAttribDivisor(1, 1);
+    glEnableVertexAttribArray(2);
+    glVertexAttribDivisor(2, 1);
+    glEnableVertexAttribArray(3);
+    glVertexAttribDivisor(3, 1);
+    glEnableVertexAttribArray(4);
+    glVertexAttribDivisor(4, 1);
+    glEnableVertexAttribArray(5);
+    glVertexAttribDivisor(5, 1);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_gl.ibo);
+    glBindVertexArray(0);
+
     glGenTextures(1, &g_gl.atlas_tex);
     glBindTexture(GL_TEXTURE_2D, g_gl.atlas_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -188,6 +336,10 @@ void ziui_gles3_shutdown(void) {
     if (eglGetCurrentContext() != EGL_NO_CONTEXT) {
         if (g_gl.icon_atlas_tex) glDeleteTextures(1, &g_gl.icon_atlas_tex);
         if (g_gl.atlas_tex) glDeleteTextures(1, &g_gl.atlas_tex);
+        if (g_gl.sdf_inst_vbo) glDeleteBuffers(1, &g_gl.sdf_inst_vbo);
+        if (g_gl.sdf_unit_vbo) glDeleteBuffers(1, &g_gl.sdf_unit_vbo);
+        if (g_gl.sdf_vao) glDeleteVertexArrays(1, &g_gl.sdf_vao);
+        if (g_gl.sdf_program) glDeleteProgram(g_gl.sdf_program);
         if (g_gl.ibo) glDeleteBuffers(1, &g_gl.ibo);
         if (g_gl.vbo) glDeleteBuffers(1, &g_gl.vbo);
         if (g_gl.vao) glDeleteVertexArrays(1, &g_gl.vao);
@@ -195,6 +347,10 @@ void ziui_gles3_shutdown(void) {
     }
     g_gl.icon_atlas_tex = 0;
     g_gl.atlas_tex = 0;
+    g_gl.sdf_inst_vbo = 0;
+    g_gl.sdf_unit_vbo = 0;
+    g_gl.sdf_vao = 0;
+    g_gl.sdf_program = 0;
     g_gl.ibo = 0;
     g_gl.vbo = 0;
     g_gl.vao = 0;
@@ -234,6 +390,8 @@ void ziui_gles3_render(
     float text_gamma,
     const ZiuiGlesVertex *verts,
     uint32_t vert_count,
+    const ZiuiGlesSdfRect *sdf_rects,
+    uint32_t sdf_rect_count,
     const ZiuiGlesBatch *batches,
     uint32_t batch_count
 ) {
@@ -247,29 +405,74 @@ void ziui_gles3_render(
     glClearColor(clear_r * clear_a, clear_g * clear_a, clear_b * clear_a, clear_a);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (!verts || vert_count == 0 || !batches || batch_count == 0) return;
+    if (!batches || batch_count == 0) return;
+    if ((!verts || vert_count == 0) && (!sdf_rects || sdf_rect_count == 0)) return;
 
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_SCISSOR_TEST);
 
-    glUseProgram(g_gl.program);
-    glUniform4f(g_gl.loc_screen, 1.0f / logical_w, 1.0f / logical_h, 0.0f, 0.0f);
-    glUniform1i(g_gl.loc_tex, 0);
+    if (verts && vert_count > 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, g_gl.vbo);
+        /* Orphan the VBO before uploading to avoid pipeline stalls across multi-surface draws in one frame. */
+        glBufferData(GL_ARRAY_BUFFER, ZIUI_MAX_VERTICES * sizeof(ZiuiGlesVertex), NULL, GL_STREAM_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(vert_count * sizeof(ZiuiGlesVertex)), verts);
+    }
+    if (sdf_rects && sdf_rect_count > 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, g_gl.sdf_inst_vbo);
+        glBufferData(GL_ARRAY_BUFFER, ZIUI_MAX_SDF_RECTS * sizeof(ZiuiGlesSdfRect), NULL, GL_STREAM_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sdf_rect_count * sizeof(ZiuiGlesSdfRect)), sdf_rects);
+    }
 
-    glBindVertexArray(g_gl.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_gl.vbo);
-    /* Orphan the VBO before uploading to avoid pipeline stalls across multi-surface draws in one frame. */
-    glBufferData(GL_ARRAY_BUFFER, ZIUI_MAX_VERTICES * sizeof(ZiuiGlesVertex), NULL, GL_STREAM_DRAW);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(vert_count * sizeof(ZiuiGlesVertex)), verts);
-
-    glActiveTexture(GL_TEXTURE0);
+    float half_inv_dpi = 0.5f * (logical_w / (float)(fb_w > 0 ? fb_w : 1));
+    int active_kind = -1;
     GLuint bound_tex = 0;
     int bound_rgba = -1;
 
     for (uint32_t i = 0; i < batch_count; ++i) {
         const ZiuiGlesBatch *b = &batches[i];
         if (b->quad_count == 0 || b->sc_w <= 0 || b->sc_h <= 0) continue;
+
+        /* Convert top-left UI scissor to bottom-left OpenGL scissor */
+        int32_t gl_y = fb_h - (b->sc_y + b->sc_h);
+        glScissor(b->sc_x, gl_y, b->sc_w, b->sc_h);
+
+        if (b->kind == 1) {
+            if (!sdf_rects || b->first_quad > sdf_rect_count || b->quad_count > sdf_rect_count - b->first_quad) {
+                continue;
+            }
+            if (active_kind != 1) {
+                glUseProgram(g_gl.sdf_program);
+                glUniform4f(g_gl.loc_sdf_screen, 1.0f / logical_w, 1.0f / logical_h, half_inv_dpi, 0.0f);
+                glBindVertexArray(g_gl.sdf_vao);
+                glBindBuffer(GL_ARRAY_BUFFER, g_gl.sdf_inst_vbo);
+                active_kind = 1;
+            }
+            uintptr_t base = (uintptr_t)b->first_quad * sizeof(ZiuiGlesSdfRect);
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ZiuiGlesSdfRect), (const void *)(base + offsetof(ZiuiGlesSdfRect, x)));
+            glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ZiuiGlesSdfRect), (const void *)(base + offsetof(ZiuiGlesSdfRect, radii)));
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(ZiuiGlesSdfRect), (const void *)(base + offsetof(ZiuiGlesSdfRect, border_w)));
+            glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ZiuiGlesSdfRect), (const void *)(base + offsetof(ZiuiGlesSdfRect, fill_rgba)));
+            glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ZiuiGlesSdfRect), (const void *)(base + offsetof(ZiuiGlesSdfRect, border_rgba)));
+            glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0, (GLsizei)b->quad_count);
+            continue;
+        }
+
+        uint32_t max_quads = vert_count / 4;
+        if (!verts || b->first_quad > max_quads || b->quad_count > max_quads - b->first_quad) {
+            continue;
+        }
+
+        if (active_kind != 0) {
+            glUseProgram(g_gl.program);
+            glUniform4f(g_gl.loc_screen, 1.0f / logical_w, 1.0f / logical_h, 0.0f, 0.0f);
+            glUniform1i(g_gl.loc_tex, 0);
+            glBindVertexArray(g_gl.vao);
+            glActiveTexture(GL_TEXTURE0);
+            active_kind = 0;
+            bound_tex = 0;
+            bound_rgba = -1;
+        }
 
         GLuint tex = b->gl_tex_id ? b->gl_tex_id : g_gl.atlas_tex;
         if (tex != bound_tex) {
@@ -282,9 +485,6 @@ void ziui_gles3_render(
             bound_rgba = rgba;
         }
 
-        /* Convert top-left UI scissor to bottom-left OpenGL scissor */
-        int32_t gl_y = fb_h - (b->sc_y + b->sc_h);
-        glScissor(b->sc_x, gl_y, b->sc_w, b->sc_h);
         glDrawElements(
             GL_TRIANGLES,
             (GLsizei)(b->quad_count * 6),

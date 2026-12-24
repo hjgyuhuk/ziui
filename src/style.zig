@@ -72,6 +72,9 @@ pub const Theme = struct {
     text_primary: Color = Color.fromHex(0xE6EDF3, 1.0),
     text_muted: Color = Color.fromHex(0x8B949E, 1.0),
     text_on_accent: Color = Color.fromHex(0xFFFFFF, 1.0),
+    radius_sm: f32 = 3.0,
+    radius_md: f32 = 5.0,
+    radius_lg: f32 = 8.0,
 
     pub fn dark() Theme {
         return .{};
@@ -123,6 +126,7 @@ pub const ContainerOpts = struct {
     draw_surface_bg: bool = false,
     draw_border: bool = false,
     draw_right_border: bool = false,
+    radius: f32 = 0.0,
 };
 
 /// Zero-allocation override table for framework-internal UI strings.

@@ -48,7 +48,8 @@ const ZiuiGlesBatch = extern struct {
     sc_h: i32,
     gl_tex_id: u32,
     is_rgba: u8,
-    _pad: [3]u8 = .{ 0, 0, 0 },
+    kind: u8 = 0,
+    _pad: [2]u8 = .{ 0, 0 },
 };
 
 const linux_ffi = if (builtin.target.os.tag == .linux) struct {
@@ -94,6 +95,8 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
         text_gamma: f32,
         verts: [*]const renderer2d.Vertex2D,
         vert_count: u32,
+        sdf_rects: [*]const renderer2d.SdfRect,
+        sdf_rect_count: u32,
         batches: [*]const ZiuiGlesBatch,
         batch_count: u32,
     ) void;
@@ -348,6 +351,7 @@ pub const MultiSurfaceHost = struct {
 
         const rend = ctx.renderer2dConst();
         const verts = rend.vertexSlice();
+        const sdf_rects = rend.sdfRectSlice();
         const src_batches = rend.batchSlice();
 
         var gl_batches: [renderer2d.max_batches]ZiuiGlesBatch = undefined;
@@ -363,11 +367,24 @@ pub const MultiSurfaceHost = struct {
                 .sc_h = b.scissor.h,
                 .gl_tex_id = b.view.id,
                 .is_rgba = if (b.is_rgba) 1 else 0,
+                .kind = @intFromEnum(b.kind),
             };
         }
 
         const empty_v = [_]renderer2d.Vertex2D{.{ .x = 0, .y = 0, .u = 0, .v = 0, .rgba = 0 }};
         const v_ptr: [*]const renderer2d.Vertex2D = if (verts.len > 0) verts.ptr else &empty_v;
+        const empty_r = [_]renderer2d.SdfRect{.{
+            .x = 0,
+            .y = 0,
+            .w = 0,
+            .h = 0,
+            .radii = .{ 0, 0, 0, 0 },
+            .border_w = 0,
+            .softness = 0,
+            .fill_rgba = 0,
+            .border_rgba = 0,
+        }};
+        const r_ptr: [*]const renderer2d.SdfRect = if (sdf_rects.len > 0) sdf_rects.ptr else &empty_r;
 
         linux_ffi.ziui_gles3_render(
             ctx.fb_w,
@@ -381,6 +398,8 @@ pub const MultiSurfaceHost = struct {
             rend.text_gamma,
             v_ptr,
             @intCast(verts.len),
+            r_ptr,
+            @intCast(sdf_rects.len),
             &gl_batches,
             @intCast(count),
         );

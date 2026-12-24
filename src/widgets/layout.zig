@@ -20,6 +20,7 @@ pub fn beginColumn(ctx: *UiContext, id: []const u8, opts: ContainerOpts) void {
         .draw_surface_bg = opts.draw_surface_bg,
         .draw_border = opts.draw_border,
         .draw_right_border = opts.draw_right_border,
+        .radius = opts.radius,
     });
     ctx.tree.pushParent(idx);
 }
@@ -36,6 +37,7 @@ pub fn beginRow(ctx: *UiContext, id: []const u8, opts: ContainerOpts) void {
         .draw_surface_bg = opts.draw_surface_bg,
         .draw_border = opts.draw_border,
         .draw_right_border = opts.draw_right_border,
+        .radius = opts.radius,
     });
     ctx.tree.pushParent(idx);
 }
@@ -48,6 +50,7 @@ pub fn beginCard(ctx: *UiContext, id: []const u8, size_y: SizeSpec) void {
         .gap = 8.0,
         .draw_surface_bg = true,
         .draw_border = true,
+        .radius = ctx.theme.radius_md,
     });
 }
 
@@ -73,6 +76,7 @@ pub fn beginScrollArea(ctx: *UiContext, id: []const u8, opts: ContainerOpts) voi
         .draw_surface_bg = opts.draw_surface_bg,
         .draw_border = opts.draw_border,
         .draw_right_border = opts.draw_right_border,
+        .radius = opts.radius,
         .clip_scroll = true,
     });
 
@@ -261,6 +265,7 @@ pub fn beginModal(
         .gap = 10.0,
         .draw_bg = true,
         .draw_border = true,
+        .radius = ctx.theme.radius_lg,
     }) == ui_tree.null_node) {
         return false;
     }

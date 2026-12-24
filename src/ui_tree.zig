@@ -153,6 +153,7 @@ pub const NodeSpec = struct {
     tone: Tone = .neutral,
     fraction: f32 = 0.0,
     offset_x: f32 = 0.0,
+    radius: f32 = 0.0,
 };
 
 pub const UiNode = struct {

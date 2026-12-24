@@ -62,12 +62,35 @@ pub fn renderTree(
     renderNode(tree, tree.root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, preedit, 0.0, 0.0);
 }
 
+fn packColor(c: Color) u32 {
+    return renderer2d.packRgba(c.r, c.g, c.b, c.a);
+}
+
 fn drawFilledRect(renderer: *renderer2d.Renderer2D, rect: Rect, color: Color) void {
     renderer.pushFilledRect(rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a);
 }
 
 fn drawRectOutline(renderer: *renderer2d.Renderer2D, rect: Rect, color: Color) void {
     renderer.pushRectOutline(rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a);
+}
+
+fn drawRoundedRect(renderer: *renderer2d.Renderer2D, rect: Rect, radius: f32, fill: Color, border_w: f32, border: Color) void {
+    renderer.pushRoundedRect(rect.x, rect.y, rect.w, rect.h, radius, packColor(fill), border_w, packColor(border));
+}
+
+fn drawRoundedRectEx(renderer: *renderer2d.Renderer2D, rect: Rect, radii: [4]f32, fill: Color, border_w: f32, border: Color) void {
+    renderer.pushRoundedRectEx(rect.x, rect.y, rect.w, rect.h, radii, packColor(fill), border_w, packColor(border), 0.0);
+}
+
+fn drawSoftShadow(renderer: *renderer2d.Renderer2D, theme: *const style.Theme, rect: Rect, radius: f32, offset_y: f32, blur: f32, dark_alpha: f32, light_alpha: f32, opacity: f32) void {
+    const is_dark = (theme.panel_bg.r + theme.panel_bg.g + theme.panel_bg.b) < 1.5;
+    const a = (if (is_dark) dark_alpha else light_alpha) * opacity;
+    if (a <= 0.001) return;
+    renderer.pushSoftShadow(rect.x, rect.y + offset_y, rect.w, rect.h, radius, blur, renderer2d.packRgba(0.0, 0.0, 0.0, a));
+}
+
+fn pillRadius(theme: *const style.Theme, dim: f32) f32 {
+    return if (theme.radius_sm > 0.0) dim * 0.5 else 0.0;
 }
 
 fn renderNode(
@@ -108,13 +131,30 @@ fn renderNode(
 
     switch (node.spec.kind) {
         .container => {
-            if (node.spec.draw_bg) {
-                drawFilledRect(renderer, rect, theme.panel_bg);
-            } else if (node.spec.draw_surface_bg) {
-                drawFilledRect(renderer, rect, theme.surface);
-            }
-            if (node.spec.draw_border) {
-                drawRectOutline(renderer, rect, theme.border);
+            if (node.spec.radius > 0.0 and (node.spec.draw_bg or node.spec.draw_surface_bg or node.spec.draw_border)) {
+                const fill = if (node.spec.draw_bg)
+                    theme.panel_bg
+                else if (node.spec.draw_surface_bg)
+                    theme.surface
+                else
+                    Color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0 };
+                drawRoundedRect(
+                    renderer,
+                    rect,
+                    node.spec.radius,
+                    fill,
+                    if (node.spec.draw_border) 1.0 else 0.0,
+                    theme.border,
+                );
+            } else {
+                if (node.spec.draw_bg) {
+                    drawFilledRect(renderer, rect, theme.panel_bg);
+                } else if (node.spec.draw_surface_bg) {
+                    drawFilledRect(renderer, rect, theme.surface);
+                }
+                if (node.spec.draw_border) {
+                    drawRectOutline(renderer, rect, theme.border);
+                }
             }
             if (node.spec.draw_right_border) {
                 drawFilledRect(renderer, .{ .x = rect.x + rect.w - 1.0, .y = rect.y, .w = 1.0, .h = rect.h }, theme.border);
@@ -172,9 +212,9 @@ fn renderNode(
         },
         .selectable_row => {
             if (node.spec.selected) {
-                drawFilledRect(renderer, rect, Color.mix(theme.accent, theme.accent_hover, node.hover_t * 0.5));
+                drawRoundedRect(renderer, rect, theme.radius_sm, Color.mix(theme.accent, theme.accent_hover, node.hover_t * 0.5), 0.0, theme.border);
             } else if (node.hover_t > 0.01) {
-                drawFilledRect(renderer, rect, Color{ .r = theme.surface_hover.r, .g = theme.surface_hover.g, .b = theme.surface_hover.b, .a = node.hover_t });
+                drawRoundedRect(renderer, rect, theme.radius_sm, Color{ .r = theme.surface_hover.r, .g = theme.surface_hover.g, .b = theme.surface_hover.b, .a = node.hover_t }, 0.0, theme.border);
             }
             if (node.first_child == ui_tree.null_node) {
                 const fg = if (node.spec.selected) theme.text_on_accent else theme.text_primary;
@@ -186,9 +226,9 @@ fn renderNode(
         },
         .tree_node => {
             if (node.spec.selected) {
-                drawFilledRect(renderer, rect, Color.mix(theme.accent, theme.accent_hover, node.hover_t * 0.5));
+                drawRoundedRect(renderer, rect, theme.radius_sm, Color.mix(theme.accent, theme.accent_hover, node.hover_t * 0.5), 0.0, theme.border);
             } else if (node.hover_t > 0.01) {
-                drawFilledRect(renderer, rect, Color{ .r = theme.surface_hover.r, .g = theme.surface_hover.g, .b = theme.surface_hover.b, .a = node.hover_t });
+                drawRoundedRect(renderer, rect, theme.radius_sm, Color{ .r = theme.surface_hover.r, .g = theme.surface_hover.g, .b = theme.surface_hover.b, .a = node.hover_t }, 0.0, theme.border);
             }
             const fg = if (node.spec.selected) theme.text_on_accent else theme.text_primary;
             const alpha = if (node.spec.disabled) fg.a * 0.45 else fg.a;
@@ -267,11 +307,16 @@ fn renderNode(
             else
                 theme.text_primary;
 
-            if (base_bg.a > 0.001) {
-                drawFilledRect(renderer, rect, base_bg);
-            }
-            if (!node.spec.borderless) {
-                drawRectOutline(renderer, rect, border);
+            const btn_r = if (node.spec.radius > 0.0) node.spec.radius else theme.radius_md;
+            if (base_bg.a > 0.001 or !node.spec.borderless) {
+                drawRoundedRect(
+                    renderer,
+                    rect,
+                    btn_r,
+                    base_bg,
+                    if (node.spec.borderless) 0.0 else 1.0,
+                    border,
+                );
             }
 
             const slot = slotForStyle(node.spec.text_style);
@@ -297,7 +342,7 @@ fn renderNode(
         },
         .tab_item => {
             const bg = Color.mix(theme.panel_bg, theme.surface_hover, node.hover_t);
-            drawFilledRect(renderer, rect, bg);
+            drawRoundedRectEx(renderer, rect, .{ theme.radius_sm, theme.radius_sm, 0.0, 0.0 }, bg, 0.0, theme.border);
 
             const fg = if (node.spec.selected) theme.text_primary else Color.mix(theme.text_muted, theme.text_primary, node.hover_t);
             const slot = slotForStyle(node.spec.text_style);
@@ -311,8 +356,7 @@ fn renderNode(
         },
         .collapsible => {
             const bg = Color.mix(theme.surface, theme.surface_hover, node.hover_t);
-            drawFilledRect(renderer, rect, bg);
-            drawRectOutline(renderer, rect, Color.mix(theme.border, theme.accent, node.hover_t));
+            drawRoundedRect(renderer, rect, theme.radius_md, bg, 1.0, Color.mix(theme.border, theme.accent, node.hover_t));
 
             const cx = rect.x + 12.0;
             const cy = rect.y + rect.h * 0.5;
@@ -329,8 +373,7 @@ fn renderNode(
         .toggle => {
             const row_bg = Color.mix(theme.surface, theme.surface_hover, node.hover_t);
             const border = Color.mix(theme.border, theme.accent, node.hover_t);
-            drawFilledRect(renderer, rect, row_bg);
-            drawRectOutline(renderer, rect, border);
+            drawRoundedRect(renderer, rect, theme.radius_md, row_bg, 1.0, border);
 
             const slot = slotForStyle(node.spec.text_style);
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
@@ -345,16 +388,16 @@ fn renderNode(
                 .h = track_h,
             };
             const toggle_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
-            drawFilledRect(renderer, track, Color.mix(theme.border, theme.accent, toggle_t));
+            drawRoundedRect(renderer, track, pillRadius(theme, track_h), Color.mix(theme.border, theme.accent, toggle_t), 0.0, theme.border);
 
             const knob_size: f32 = 12.0;
             const knob_x = track.x + 2.0 + (track.w - knob_size - 4.0) * toggle_t;
-            drawFilledRect(renderer, .{
+            drawRoundedRect(renderer, .{
                 .x = knob_x,
                 .y = track.y + 2.0,
                 .w = knob_size,
                 .h = knob_size,
-            }, theme.text_on_accent);
+            }, pillRadius(theme, knob_size), theme.text_on_accent, 0.0, theme.border);
         },
         .checkbox => {
             const box_size: f32 = 16.0;
@@ -367,8 +410,7 @@ fn renderNode(
             const check_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
             const unchecked_bg = Color.mix(theme.surface, theme.surface_hover, node.hover_t);
             const checked_bg = Color.mix(theme.accent, theme.accent_hover, node.hover_t);
-            drawFilledRect(renderer, box, Color.mix(unchecked_bg, checked_bg, check_t));
-            drawRectOutline(renderer, box, Color.mix(theme.border, theme.accent, @max(check_t, node.hover_t)));
+            drawRoundedRect(renderer, box, theme.radius_sm, Color.mix(unchecked_bg, checked_bg, check_t), 1.0, Color.mix(theme.border, theme.accent, @max(check_t, node.hover_t)));
 
             if (check_t > 0.01) {
                 const c = theme.text_on_accent;
@@ -390,8 +432,7 @@ fn renderNode(
             };
             const radio_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
             const bg = Color.mix(theme.surface, theme.surface_hover, node.hover_t);
-            drawFilledRect(renderer, box, bg);
-            drawRectOutline(renderer, box, Color.mix(theme.border, theme.accent, @max(radio_t, node.hover_t)));
+            drawRoundedRect(renderer, box, pillRadius(theme, box_size), bg, 1.0, Color.mix(theme.border, theme.accent, @max(radio_t, node.hover_t)));
 
             if (radio_t > 0.01) {
                 const dot_size = (box_size - 8.0) * (0.4 + 0.6 * radio_t);
@@ -401,7 +442,7 @@ fn renderNode(
                     .w = dot_size,
                     .h = dot_size,
                 };
-                drawFilledRect(renderer, dot, mulAlpha(theme.accent, radio_t));
+                drawRoundedRect(renderer, dot, pillRadius(theme, dot_size), mulAlpha(theme.accent, radio_t), 0.0, theme.border);
             }
 
             const slot = slotForStyle(node.spec.text_style);
@@ -420,8 +461,7 @@ fn renderNode(
             const focus_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
             const bg = Color.mix(theme.surface, theme.surface_hover, @max(focus_t, node.hover_t));
             const border = Color.mix(theme.border, theme.accent, @max(focus_t, node.hover_t));
-            drawFilledRect(renderer, box, bg);
-            drawRectOutline(renderer, box, border);
+            drawRoundedRect(renderer, box, theme.radius_md, bg, 1.0, border);
 
             const text_y = box.y + (box.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
             const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((box.x + 4.0) * dpi_scale))));
@@ -458,8 +498,7 @@ fn renderNode(
             const focus_t = std.math.clamp(node.scroll_y, 0.0, 1.0);
             const bg = Color.mix(theme.panel_bg, theme.surface, @max(focus_t, node.hover_t * 0.5));
             const border = Color.mix(theme.border, theme.accent, @max(focus_t, node.hover_t));
-            drawFilledRect(renderer, box, bg);
-            drawRectOutline(renderer, box, border);
+            drawRoundedRect(renderer, box, theme.radius_md, bg, 1.0, border);
 
             const pad_x: f32 = 8.0;
             const text_y = box.y + (box.h + atlas.capHeightLogical(.body)) * 0.5 - atlas.ascentLogical(.body);
@@ -538,7 +577,7 @@ fn renderNode(
                     .h = box.h - 6.0,
                 };
                 if (node.spec.clear_hovered) {
-                    drawFilledRect(renderer, clear_rect, theme.surface_hover);
+                    drawRoundedRect(renderer, clear_rect, theme.radius_sm, theme.surface_hover, 0.0, theme.border);
                 }
                 const glyph = "×";
                 const gw = atlas.measureWidth(.body, glyph);
@@ -552,8 +591,7 @@ fn renderNode(
             const c = theme.toneColor(node.spec.tone);
             const bg = Color{ .r = c.r, .g = c.g, .b = c.b, .a = 0.16 };
             const border = Color{ .r = c.r, .g = c.g, .b = c.b, .a = 0.55 };
-            drawFilledRect(renderer, rect, bg);
-            drawRectOutline(renderer, rect, border);
+            drawRoundedRect(renderer, rect, theme.radius_sm, bg, 1.0, border);
 
             const slot = slotForStyle(node.spec.text_style);
             const px = rect.x + (rect.w - node.cached_text_w) * 0.5;
@@ -588,43 +626,45 @@ fn renderNode(
                 .w = rect.w,
                 .h = 8.0,
             };
+            const track_r = pillRadius(theme, track.h);
             const border = Color.mix(theme.border, theme.accent, @max(node.hover_t, node.active_t));
-            drawFilledRect(renderer, track, theme.surface);
-            drawRectOutline(renderer, track, border);
+            drawRoundedRect(renderer, track, track_r, theme.surface, 1.0, border);
 
             const fill_w = track.w * node.spec.fraction;
             if (fill_w > 0.5) {
-                drawFilledRect(renderer, .{ .x = track.x, .y = track.y, .w = fill_w, .h = track.h }, theme.accent);
+                renderer.pushScissorLogical(track.x, track.y, fill_w, track.h);
+                drawRoundedRect(renderer, track, track_r, theme.accent, 0.0, theme.border);
+                renderer.popScissor();
             }
 
             const thumb_w: f32 = @min(8.0, track.w);
             const thumb_max_x = @max(track.x, track.x + track.w - thumb_w);
             const thumb_x = std.math.clamp(track.x + fill_w - thumb_w * 0.5, track.x, thumb_max_x);
-            drawFilledRect(renderer, .{
+            drawRoundedRect(renderer, .{
                 .x = thumb_x,
                 .y = track.y - 3.0,
                 .w = thumb_w,
                 .h = track.h + 6.0,
-            }, theme.text_primary);
+            }, pillRadius(theme, thumb_w), theme.text_primary, 0.0, theme.border);
         },
         .progress_bar => {
-            drawFilledRect(renderer, rect, theme.surface);
-            drawRectOutline(renderer, rect, theme.border);
+            const bar_r = @min(rect.h * 0.5, theme.radius_sm);
+            drawRoundedRect(renderer, rect, bar_r, theme.surface, 1.0, theme.border);
             if (node.spec.fraction > 0.001) {
                 const inner = rect.inset(2.0);
-                drawFilledRect(renderer, .{
-                    .x = inner.x,
-                    .y = inner.y,
-                    .w = inner.w * node.spec.fraction,
-                    .h = inner.h,
-                }, theme.accent);
+                const fill_w = inner.w * node.spec.fraction;
+                if (fill_w > 0.5) {
+                    renderer.pushScissorLogical(inner.x, inner.y, fill_w, inner.h);
+                    drawRoundedRect(renderer, inner, @max(0.0, bar_r - 1.5), theme.accent, 0.0, theme.border);
+                    renderer.popScissor();
+                }
             }
         },
         .menu_bar_item => {
             if (node.spec.checked) {
-                drawFilledRect(renderer, rect, theme.accent);
+                drawRoundedRect(renderer, rect, theme.radius_sm, theme.accent, 0.0, theme.border);
             } else if (node.hover_t > 0.01) {
-                drawFilledRect(renderer, rect, Color.mix(theme.surface, theme.surface_hover, node.hover_t));
+                drawRoundedRect(renderer, rect, theme.radius_sm, Color.mix(theme.surface, theme.surface_hover, node.hover_t), 0.0, theme.border);
             }
             const tc = if (node.spec.checked) theme.text_on_accent else theme.text_primary;
             const alpha = if (node.spec.disabled) tc.a * 0.45 else tc.a;
@@ -634,12 +674,12 @@ fn renderNode(
         },
         .hamburger => {
             if (node.hover_t > 0.01) {
-                drawFilledRect(renderer, rect, Color{
+                drawRoundedRect(renderer, rect, theme.radius_sm, Color{
                     .r = theme.surface_hover.r,
                     .g = theme.surface_hover.g,
                     .b = theme.surface_hover.b,
                     .a = theme.surface_hover.a * node.hover_t,
-                });
+                }, 0.0, theme.border);
             }
             const base_c = Color.mix(theme.text_muted, theme.text_primary, @max(node.hover_t, node.active_t));
             const c = if (node.spec.disabled) mulAlpha(base_c, 0.45) else base_c;
@@ -670,36 +710,32 @@ fn renderNode(
                 const alpha = (0.16 + 0.84 * t * t) * theme.accent.a * disabled_scale;
                 const px = @round(cx + @cos(angle) * radius - dot * 0.5);
                 const py = @round(cy + @sin(angle) * radius - dot * 0.5);
-                drawFilledRect(renderer, .{
+                drawRoundedRect(renderer, .{
                     .x = px,
                     .y = py,
                     .w = dot,
                     .h = dot,
-                }, .{
+                }, pillRadius(theme, dot), .{
                     .r = theme.accent.r,
                     .g = theme.accent.g,
                     .b = theme.accent.b,
                     .a = alpha,
-                });
+                }, 0.0, theme.border);
             }
         },
         .banner => {
             const tone_c = theme.toneColor(node.spec.tone);
             const disabled_scale: f32 = if (node.spec.disabled) 0.45 else 1.0;
 
-            drawFilledRect(renderer, rect, Color.mix(theme.panel_bg, tone_c, 0.14));
-            drawRectOutline(renderer, rect, Color.mix(theme.border, tone_c, 0.45));
-            drawFilledRect(renderer, .{
-                .x = rect.x,
-                .y = rect.y,
-                .w = 3.0,
-                .h = rect.h,
-            }, .{
+            drawRoundedRect(renderer, rect, theme.radius_md, Color.mix(theme.panel_bg, tone_c, 0.14), 1.0, Color.mix(theme.border, tone_c, 0.45));
+            renderer.pushScissorLogical(rect.x, rect.y, 3.5, rect.h);
+            drawRoundedRect(renderer, rect, theme.radius_md, .{
                 .r = tone_c.r,
                 .g = tone_c.g,
                 .b = tone_c.b,
                 .a = tone_c.a * disabled_scale,
-            });
+            }, 0.0, theme.border);
+            renderer.popScissor();
 
             const pad_l: f32 = 12.0;
             const pad_r: f32 = if (node.spec.show_clear_btn) 32.0 else 10.0;
@@ -730,7 +766,7 @@ fn renderNode(
                     .h = 20.0,
                 };
                 if (node.spec.clear_hovered and !node.spec.disabled) {
-                    drawFilledRect(renderer, close_rect, theme.surface_hover);
+                    drawRoundedRect(renderer, close_rect, theme.radius_sm, theme.surface_hover, 0.0, theme.border);
                 }
                 const glyph = "×";
                 const gw = atlas.measureWidth(.body, glyph);
@@ -744,25 +780,25 @@ fn renderNode(
             const disabled_scale: f32 = if (node.spec.disabled) 0.45 else 1.0;
 
             if (node.spec.selected) {
-                drawFilledRect(renderer, rect, Color.mix(theme.surface, theme.accent, 0.18));
-                drawFilledRect(renderer, .{
+                drawRoundedRect(renderer, rect, theme.radius_md, Color.mix(theme.surface, theme.accent, 0.18), 0.0, theme.border);
+                drawRoundedRect(renderer, .{
                     .x = rect.x,
                     .y = rect.y + 4.0,
                     .w = 3.0,
                     .h = @max(0.0, rect.h - 8.0),
-                }, .{
+                }, pillRadius(theme, 3.0), .{
                     .r = theme.accent.r,
                     .g = theme.accent.g,
                     .b = theme.accent.b,
                     .a = theme.accent.a * disabled_scale,
-                });
+                }, 0.0, theme.border);
             } else if (node.hover_t > 0.01) {
-                drawFilledRect(renderer, rect, .{
+                drawRoundedRect(renderer, rect, theme.radius_md, .{
                     .r = theme.surface_hover.r,
                     .g = theme.surface_hover.g,
                     .b = theme.surface_hover.b,
                     .a = theme.surface_hover.a * node.hover_t,
-                });
+                }, 0.0, theme.border);
             }
 
             const has_icon = node.spec.nav_icon != .none;
@@ -781,7 +817,7 @@ fn renderNode(
                     Color{ .r = theme.accent.r, .g = theme.accent.g, .b = theme.accent.b, .a = 0.22 }
                 else
                     theme.surface;
-                drawFilledRect(renderer, badge_rect, badge_bg);
+                drawRoundedRect(renderer, badge_rect, theme.radius_sm, badge_bg, 0.0, theme.border);
 
                 const badge_fg = if (node.spec.selected) theme.accent else theme.text_muted;
                 const bx = badge_rect.x + (badge_rect.w - node.cached_value_w) * 0.5;
@@ -833,7 +869,7 @@ fn renderNode(
     if (node.spec.disabled) {
         switch (node.spec.kind) {
             .toggle, .checkbox, .radio, .slider, .select_box, .text_input, .collapsible, .tab_item => {
-                drawFilledRect(renderer, rect, Color{ .r = theme.panel_bg.r, .g = theme.panel_bg.g, .b = theme.panel_bg.b, .a = 0.52 });
+                drawRoundedRect(renderer, rect, theme.radius_md, Color{ .r = theme.panel_bg.r, .g = theme.panel_bg.g, .b = theme.panel_bg.b, .a = 0.52 }, 0.0, theme.border);
             },
             else => {},
         }
@@ -872,12 +908,12 @@ fn renderNode(
             const thumb_y = track_y + @max(0.0, track_h - thumb_h) * scroll_t;
             const base_c = Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.45 };
             const active_c = Color{ .r = theme.accent.r, .g = theme.accent.g, .b = theme.accent.b, .a = 0.85 };
-            drawFilledRect(renderer, .{
+            drawRoundedRect(renderer, .{
                 .x = track_x,
                 .y = thumb_y,
                 .w = bar_w,
                 .h = thumb_h,
-            }, Color.mix(base_c, active_c, hi));
+            }, pillRadius(theme, bar_w), Color.mix(base_c, active_c, hi), 0.0, theme.border);
         }
     }
 
@@ -900,8 +936,8 @@ pub fn renderPopupMenu(
 
     const menu_rect = applyPoseTopAnchored(cmd.rect, pose);
     renderer.resetScissor();
-    drawFilledRect(renderer, menu_rect, mulAlpha(theme.panel_bg, alpha));
-    drawRectOutline(renderer, menu_rect, mulAlpha(theme.accent, alpha));
+    drawSoftShadow(renderer, theme, menu_rect, theme.radius_lg, 4.0, 12.0, 0.34, 0.16, alpha);
+    drawRoundedRect(renderer, menu_rect, theme.radius_lg, mulAlpha(theme.panel_bg, alpha), 1.0, mulAlpha(theme.accent, alpha));
 
     const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((menu_rect.x + 2.0) * dpi_scale))));
     const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((menu_rect.y + 2.0) * dpi_scale))));
@@ -924,18 +960,18 @@ pub fn renderPopupMenu(
             continue;
         }
         const item_rect = Rect{
-            .x = menu_rect.x + 2.0,
+            .x = menu_rect.x + 4.0,
             .y = cur_y,
-            .w = @max(0.0, menu_rect.w - 4.0),
+            .w = @max(0.0, menu_rect.w - 8.0),
             .h = rh,
         };
         const is_enabled = cmd.enabled[i];
         const is_sel = (cmd.selected_idx != null and cmd.selected_idx.? == i);
         const is_hov = is_enabled and (cmd.hovered_idx != null and cmd.hovered_idx.? == i);
         if (is_sel) {
-            drawFilledRect(renderer, item_rect, mulAlpha(theme.accent, alpha));
+            drawRoundedRect(renderer, item_rect, theme.radius_sm, mulAlpha(theme.accent, alpha), 0.0, theme.border);
         } else if (is_hov) {
-            drawFilledRect(renderer, item_rect, mulAlpha(theme.surface_hover, alpha));
+            drawRoundedRect(renderer, item_rect, theme.radius_sm, mulAlpha(theme.surface_hover, alpha), 0.0, theme.border);
         }
         const fg = if (!is_enabled)
             Color{ .r = theme.text_muted.r, .g = theme.text_muted.g, .b = theme.text_muted.b, .a = 0.55 * alpha }
@@ -978,6 +1014,14 @@ pub fn renderModalTree(
     if (alpha <= 0.001) return;
     renderer.resetScissor();
     drawFilledRect(renderer, .{ .x = 0.0, .y = 0.0, .w = logical_w, .h = logical_h }, Color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.48 * alpha });
+    const modal_node = &tree.nodes[tree.modal_root_idx];
+    const modal_rect = Rect{
+        .x = modal_node.rect.x + pose.dx,
+        .y = modal_node.rect.y + pose.dy,
+        .w = modal_node.rect.w,
+        .h = modal_node.rect.h,
+    };
+    drawSoftShadow(renderer, theme, modal_rect, modal_node.spec.radius, 6.0, 18.0, 0.42, 0.22, alpha);
     renderNode(tree, tree.modal_root_idx, theme, atlas, renderer, dpi_scale, elapsed_time, blink_time, active_preedit, pose.dx, pose.dy);
 }
 
@@ -1010,8 +1054,8 @@ pub fn renderTooltip(
     if (y + box_h > logical_h - 6.0) y = @max(6.0, cmd.anchor_y - box_h - 8.0);
 
     const rect = applyPoseToRect(.{ .x = x, .y = y, .w = box_w, .h = box_h }, pose);
-    drawFilledRect(renderer, rect, mulAlpha(theme.panel_bg, alpha));
-    drawRectOutline(renderer, rect, mulAlpha(theme.border, alpha));
+    drawSoftShadow(renderer, theme, rect, theme.radius_md, 3.0, 8.0, 0.28, 0.14, alpha);
+    drawRoundedRect(renderer, rect, theme.radius_md, mulAlpha(theme.panel_bg, alpha), 1.0, mulAlpha(theme.border, alpha));
 
     const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((rect.x + 2.0) * dpi_scale))));
     const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((rect.y + 1.0) * dpi_scale))));
@@ -1098,9 +1142,11 @@ pub fn renderToasts(
         const tone_c = theme.toneColor(it.tone);
         const bar_c = Color{ .r = tone_c.r, .g = tone_c.g, .b = tone_c.b, .a = alpha };
 
-        drawFilledRect(renderer, rect, bg);
-        drawRectOutline(renderer, rect, border);
-        drawFilledRect(renderer, .{ .x = rect.x, .y = rect.y, .w = 3.0, .h = rect.h }, bar_c);
+        drawSoftShadow(renderer, theme, rect, theme.radius_md, 3.0, 10.0, 0.30, 0.15, alpha);
+        drawRoundedRect(renderer, rect, theme.radius_md, bg, 1.0, border);
+        renderer.pushScissorLogical(rect.x, rect.y, 3.5, rect.h);
+        drawRoundedRect(renderer, rect, theme.radius_md, bar_c, 0.0, border);
+        renderer.popScissor();
 
         const sc_x: i32 = @max(0, @as(i32, @intFromFloat(@floor((rect.x + 4.0) * dpi_scale))));
         const sc_y: i32 = @max(0, @as(i32, @intFromFloat(@floor((rect.y + 1.0) * dpi_scale))));
@@ -1143,9 +1189,11 @@ pub fn renderPerfOverlay(
     };
 
     const bg = Color{ .r = theme.panel_bg.r, .g = theme.panel_bg.g, .b = theme.panel_bg.b, .a = 0.90 };
-    drawFilledRect(renderer, rect, bg);
-    drawRectOutline(renderer, rect, theme.border);
-    drawFilledRect(renderer, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = 2.0 }, theme.accent);
+    drawSoftShadow(renderer, theme, rect, theme.radius_md, 3.0, 10.0, 0.28, 0.14, 1.0);
+    drawRoundedRect(renderer, rect, theme.radius_md, bg, 1.0, theme.border);
+    renderer.pushScissorLogical(rect.x, rect.y, rect.w, 2.5);
+    drawRoundedRect(renderer, rect, theme.radius_md, theme.accent, 0.0, theme.border);
+    renderer.popScissor();
 
     var b0: [32]u8 = undefined;
     var b1: [32]u8 = undefined;

@@ -6,7 +6,8 @@ const font_atlas = @import("font_atlas.zig");
 pub const max_quads: usize = 16000; // Within u16 index limit (16384 * 4 = 65536 vertices)
 pub const max_vertices: usize = max_quads * 4;
 pub const max_indices: usize = max_quads * 6;
-pub const max_batches: usize = 256;
+pub const max_sdf_rects: usize = 4096;
+pub const max_batches: usize = 1024;
 pub const max_scissor_depth: usize = 16;
 
 /// Compact 20-byte vertex: pos (8B) + uv (8B) + RGBA8 normalized (4B).
@@ -19,10 +20,23 @@ pub const Vertex2D = extern struct {
     rgba: u32,
 };
 
+/// Compact 36-byte per-instance SDF rounded rectangle (fill + anti-aliased stroke + optional soft shadow).
+pub const SdfRect = extern struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radii: [4]u8, // (tl, tr, br, bl) logical pixels 0..255
+    border_w: f32,
+    softness: f32,
+    fill_rgba: u32,
+    border_rgba: u32,
+};
+
 const VsParams = extern struct {
     inv_w: f32,
     inv_h: f32,
-    pad0: f32 = 0.0,
+    half_inv_dpi: f32 = 0.5,
     pad1: f32 = 0.0,
 };
 
@@ -57,6 +71,11 @@ pub const ScissorRect = struct {
     }
 };
 
+pub const BatchKind = enum(u8) {
+    quad = 0,
+    sdf_rect = 1,
+};
+
 pub const DrawBatch = struct {
     first_quad: u32 = 0,
     quad_count: u32 = 0,
@@ -64,6 +83,7 @@ pub const DrawBatch = struct {
     view: sg.View = .{}, // id == 0 means default R8 font atlas
     sampler: sg.Sampler = .{},
     is_rgba: bool = false,
+    kind: BatchKind = .quad,
 };
 
 pub fn packRgba(r: f32, g: f32, b: f32, a: f32) u32 {
@@ -185,11 +205,229 @@ const hlsl_fs =
     \\}
 ;
 
+const msl_sdf_vs =
+    \\#include <metal_stdlib>
+    \\using namespace metal;
+    \\struct SdfVsIn {
+    \\    float2 unit_pos [[attribute(0)]];
+    \\    float4 rect [[attribute(1)]];
+    \\    float4 radii [[attribute(2)]];
+    \\    float2 params [[attribute(3)]];
+    \\    float4 fill_col [[attribute(4)]];
+    \\    float4 border_col [[attribute(5)]];
+    \\};
+    \\struct SdfVsOut {
+    \\    float4 pos [[position]];
+    \\    float2 local_p;
+    \\    float2 half_size;
+    \\    float4 radii;
+    \\    float3 params;
+    \\    float4 fill_col;
+    \\    float4 border_col;
+    \\};
+    \\struct VsParams {
+    \\    float4 screen;
+    \\};
+    \\vertex SdfVsOut vs_main(SdfVsIn in [[stage_in]], constant VsParams& u [[buffer(0)]]) {
+    \\    SdfVsOut out;
+    \\    float2 hs = in.rect.zw * 0.5;
+    \\    float2 center = in.rect.xy + hs;
+    \\    float pad = in.params.y + 1.0;
+    \\    float2 p = (in.unit_pos - 0.5) * (in.rect.zw + 2.0 * pad);
+    \\    float2 sp = center + p;
+    \\    out.pos = float4(sp.x * u.screen.x * 2.0 - 1.0, 1.0 - sp.y * u.screen.y * 2.0, 0.0, 1.0);
+    \\    out.local_p = p;
+    \\    out.half_size = hs;
+    \\    out.radii = in.radii * 255.0;
+    \\    out.params = float3(in.params.x, in.params.y, max(u.screen.z, 0.25));
+    \\    out.fill_col = in.fill_col;
+    \\    out.border_col = in.border_col;
+    \\    return out;
+    \\}
+;
+
+const msl_sdf_fs =
+    \\#include <metal_stdlib>
+    \\using namespace metal;
+    \\struct SdfFsIn {
+    \\    float2 local_p;
+    \\    float2 half_size;
+    \\    float4 radii;
+    \\    float3 params;
+    \\    float4 fill_col;
+    \\    float4 border_col;
+    \\};
+    \\fragment float4 fs_main(SdfFsIn in [[stage_in]]) {
+    \\    float2 p = in.local_p;
+    \\    float2 hs = in.half_size;
+    \\    float2 r_lr = (p.x > 0.0) ? float2(in.radii.y, in.radii.z) : float2(in.radii.x, in.radii.w);
+    \\    float rad = min((p.y > 0.0) ? r_lr.y : r_lr.x, min(hs.x, hs.y));
+    \\    float2 q = abs(p) - hs + rad;
+    \\    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+    \\    float border_w = in.params.x;
+    \\    float softness = in.params.y;
+    \\    float aa = in.params.z;
+    \\    float is_soft = step(0.001, softness);
+    \\    float edge0 = mix(-aa, -softness * 0.35, is_soft);
+    \\    float edge1 = mix(aa, softness, is_soft);
+    \\    float outer_a = 1.0 - smoothstep(edge0, edge1, d);
+    \\    outer_a = mix(outer_a, outer_a * outer_a, is_soft);
+    \\    float has_border = step(0.001, border_w);
+    \\    float border_t = has_border * smoothstep(-border_w - aa, -border_w + aa, d);
+    \\    float out_a = mix(in.fill_col.a, in.border_col.a, border_t);
+    \\    float3 out_rgb = (out_a > 1e-4)
+    \\        ? mix(in.fill_col.rgb * in.fill_col.a, in.border_col.rgb * in.border_col.a, border_t) / out_a
+    \\        : in.border_col.rgb;
+    \\    return float4(out_rgb, out_a * outer_a);
+    \\}
+;
+
+const glsl_sdf_vs =
+    \\#version 330 core
+    \\layout(location=0) in vec2 a_unit_pos;
+    \\layout(location=1) in vec4 a_rect;
+    \\layout(location=2) in vec4 a_radii;
+    \\layout(location=3) in vec2 a_params;
+    \\layout(location=4) in vec4 a_fill_col;
+    \\layout(location=5) in vec4 a_border_col;
+    \\uniform vec4 u_screen;
+    \\out vec2 v_local_p;
+    \\out vec2 v_half_size;
+    \\out vec4 v_radii;
+    \\out vec3 v_params;
+    \\out vec4 v_fill_col;
+    \\out vec4 v_border_col;
+    \\void main() {
+    \\    vec2 hs = a_rect.zw * 0.5;
+    \\    vec2 center = a_rect.xy + hs;
+    \\    float pad = a_params.y + 1.0;
+    \\    vec2 p = (a_unit_pos - 0.5) * (a_rect.zw + 2.0 * pad);
+    \\    vec2 sp = center + p;
+    \\    gl_Position = vec4(sp.x * u_screen.x * 2.0 - 1.0, 1.0 - sp.y * u_screen.y * 2.0, 0.0, 1.0);
+    \\    v_local_p = p;
+    \\    v_half_size = hs;
+    \\    v_radii = a_radii * 255.0;
+    \\    v_params = vec3(a_params.x, a_params.y, max(u_screen.z, 0.25));
+    \\    v_fill_col = a_fill_col;
+    \\    v_border_col = a_border_col;
+    \\}
+;
+
+const glsl_sdf_fs =
+    \\#version 330 core
+    \\in vec2 v_local_p;
+    \\in vec2 v_half_size;
+    \\in vec4 v_radii;
+    \\in vec3 v_params;
+    \\in vec4 v_fill_col;
+    \\in vec4 v_border_col;
+    \\out vec4 frag_color;
+    \\void main() {
+    \\    vec2 p = v_local_p;
+    \\    vec2 hs = v_half_size;
+    \\    vec2 r_lr = (p.x > 0.0) ? vec2(v_radii.y, v_radii.z) : vec2(v_radii.x, v_radii.w);
+    \\    float rad = min((p.y > 0.0) ? r_lr.y : r_lr.x, min(hs.x, hs.y));
+    \\    vec2 q = abs(p) - hs + rad;
+    \\    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+    \\    float border_w = v_params.x;
+    \\    float softness = v_params.y;
+    \\    float aa = v_params.z;
+    \\    float is_soft = step(0.001, softness);
+    \\    float edge0 = mix(-aa, -softness * 0.35, is_soft);
+    \\    float edge1 = mix(aa, softness, is_soft);
+    \\    float outer_a = 1.0 - smoothstep(edge0, edge1, d);
+    \\    outer_a = mix(outer_a, outer_a * outer_a, is_soft);
+    \\    float has_border = step(0.001, border_w);
+    \\    float border_t = has_border * smoothstep(-border_w - aa, -border_w + aa, d);
+    \\    float out_a = mix(v_fill_col.a, v_border_col.a, border_t);
+    \\    vec3 out_rgb = (out_a > 1e-4)
+    \\        ? mix(v_fill_col.rgb * v_fill_col.a, v_border_col.rgb * v_border_col.a, border_t) / out_a
+    \\        : v_border_col.rgb;
+    \\    frag_color = vec4(out_rgb, out_a * outer_a);
+    \\}
+;
+
+const hlsl_sdf_vs =
+    \\cbuffer VsParams : register(b0) { float4 u_screen; };
+    \\struct SdfVsIn {
+    \\    float2 unit_pos : POS;
+    \\    float4 rect : TEXCOORD0;
+    \\    float4 radii : TEXCOORD1;
+    \\    float2 params : TEXCOORD2;
+    \\    float4 fill_col : COLOR0;
+    \\    float4 border_col : COLOR1;
+    \\};
+    \\struct SdfVsOut {
+    \\    float4 pos : SV_Position;
+    \\    float2 local_p : TEXCOORD0;
+    \\    float2 half_size : TEXCOORD1;
+    \\    float4 radii : TEXCOORD2;
+    \\    float3 params : TEXCOORD3;
+    \\    float4 fill_col : COLOR0;
+    \\    float4 border_col : COLOR1;
+    \\};
+    \\SdfVsOut vs_main(SdfVsIn inp) {
+    \\    SdfVsOut outp;
+    \\    float2 hs = inp.rect.zw * 0.5;
+    \\    float2 center = inp.rect.xy + hs;
+    \\    float pad = inp.params.y + 1.0;
+    \\    float2 p = (inp.unit_pos - 0.5) * (inp.rect.zw + 2.0 * pad);
+    \\    float2 sp = center + p;
+    \\    outp.pos = float4(sp.x * u_screen.x * 2.0 - 1.0, 1.0 - sp.y * u_screen.y * 2.0, 0.0, 1.0);
+    \\    outp.local_p = p;
+    \\    outp.half_size = hs;
+    \\    outp.radii = inp.radii * 255.0;
+    \\    outp.params = float3(inp.params.x, inp.params.y, max(u_screen.z, 0.25));
+    \\    outp.fill_col = inp.fill_col;
+    \\    outp.border_col = inp.border_col;
+    \\    return outp;
+    \\}
+;
+
+const hlsl_sdf_fs =
+    \\struct SdfFsIn {
+    \\    float4 pos : SV_Position;
+    \\    float2 local_p : TEXCOORD0;
+    \\    float2 half_size : TEXCOORD1;
+    \\    float4 radii : TEXCOORD2;
+    \\    float3 params : TEXCOORD3;
+    \\    float4 fill_col : COLOR0;
+    \\    float4 border_col : COLOR1;
+    \\};
+    \\float4 fs_main(SdfFsIn inp) : SV_Target0 {
+    \\    float2 p = inp.local_p;
+    \\    float2 hs = inp.half_size;
+    \\    float2 r_lr = (p.x > 0.0) ? float2(inp.radii.y, inp.radii.z) : float2(inp.radii.x, inp.radii.w);
+    \\    float rad = min((p.y > 0.0) ? r_lr.y : r_lr.x, min(hs.x, hs.y));
+    \\    float2 q = abs(p) - hs + rad;
+    \\    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+    \\    float border_w = inp.params.x;
+    \\    float softness = inp.params.y;
+    \\    float aa = inp.params.z;
+    \\    float is_soft = step(0.001, softness);
+    \\    float edge0 = lerp(-aa, -softness * 0.35, is_soft);
+    \\    float edge1 = lerp(aa, softness, is_soft);
+    \\    float outer_a = 1.0 - smoothstep(edge0, edge1, d);
+    \\    outer_a = lerp(outer_a, outer_a * outer_a, is_soft);
+    \\    float has_border = step(0.001, border_w);
+    \\    float border_t = has_border * smoothstep(-border_w - aa, -border_w + aa, d);
+    \\    float out_a = lerp(inp.fill_col.a, inp.border_col.a, border_t);
+    \\    float3 out_rgb = (out_a > 1e-4)
+    \\        ? lerp(inp.fill_col.rgb * inp.fill_col.a, inp.border_col.rgb * inp.border_col.a, border_t) / out_a
+    \\        : inp.border_col.rgb;
+    \\    return float4(out_rgb, out_a * outer_a);
+    \\}
+;
+
 pub const Renderer2D = struct {
     shd: sg.Shader = .{},
     pip: sg.Pipeline = .{},
     vbuf: sg.Buffer = .{},
     ibuf: sg.Buffer = .{},
+    sdf_shd: sg.Shader = .{},
+    sdf_pip: sg.Pipeline = .{},
+    sdf_unit_vbuf: sg.Buffer = .{},
+    sdf_inst_vbuf: sg.Buffer = .{},
     gpu_managed: bool = false,
     ready: bool = false,
 
@@ -201,6 +439,9 @@ pub const Renderer2D = struct {
     verts: ?[]Vertex2D = null,
     quad_count: u32 = 0,
     prev_quad_count: u32 = 0,
+    sdf_rects: ?[]SdfRect = null,
+    sdf_rect_count: u32 = 0,
+    prev_sdf_rect_count: u32 = 0,
     batches: [max_batches]DrawBatch = @splat(.{}),
     batch_count: usize = 0,
     prev_batch_count: usize = 0,
@@ -210,15 +451,24 @@ pub const Renderer2D = struct {
     current_scissor: ScissorRect = .{},
     text_gamma: f32 = 1.08,
     overflow_warned: bool = false,
+    sdf_overflow_warned: bool = false,
     batch_overflow_warned: bool = false,
     uploaded: bool = false,
 
     pub fn setup(self: *Renderer2D) bool {
         const verts = std.heap.c_allocator.alloc(Vertex2D, max_vertices) catch return false;
         self.verts = verts;
+        const sdf_rects = std.heap.c_allocator.alloc(SdfRect, max_sdf_rects) catch {
+            std.heap.c_allocator.free(verts);
+            self.verts = null;
+            return false;
+        };
+        self.sdf_rects = sdf_rects;
 
         const indices = std.heap.c_allocator.alloc(u16, max_indices) catch {
+            std.heap.c_allocator.free(sdf_rects);
             std.heap.c_allocator.free(verts);
+            self.sdf_rects = null;
             self.verts = null;
             return false;
         };
@@ -341,6 +591,102 @@ pub const Renderer2D = struct {
         };
 
         self.pip = sg.makePipeline(pip_desc);
+
+        // --- Instanced SDF rounded-rect pipeline ---
+        const unit_quad = [_][2]f32{
+            .{ 0.0, 0.0 },
+            .{ 1.0, 0.0 },
+            .{ 1.0, 1.0 },
+            .{ 0.0, 1.0 },
+        };
+        self.sdf_unit_vbuf = sg.makeBuffer(.{
+            .usage = .{ .vertex_buffer = true },
+            .data = sg.asRange(&unit_quad),
+            .label = "ziui-sdf-unit-vbuf",
+        });
+        self.sdf_inst_vbuf = sg.makeBuffer(.{
+            .size = max_sdf_rects * @sizeOf(SdfRect),
+            .usage = .{
+                .vertex_buffer = true,
+                .write_transient = true,
+            },
+            .label = "ziui-sdf-inst-vbuf",
+        });
+
+        var sdf_shd_desc: sg.ShaderDesc = .{
+            .label = "ziui-sdf-shader",
+        };
+        sdf_shd_desc.uniform_blocks[0] = .{
+            .stage = .VERTEX,
+            .size = @sizeOf(VsParams),
+            .msl_buffer_n = 0,
+            .hlsl_register_b_n = 0,
+        };
+        switch (sg.queryBackend()) {
+            .METAL_MACOS, .METAL_IOS, .METAL_SIMULATOR => {
+                sdf_shd_desc.vertex_func = .{ .source = msl_sdf_vs, .entry = "vs_main" };
+                sdf_shd_desc.fragment_func = .{ .source = msl_sdf_fs, .entry = "fs_main" };
+            },
+            .D3D11 => {
+                sdf_shd_desc.vertex_func = .{ .source = hlsl_sdf_vs, .entry = "vs_main", .d3d11_target = "vs_4_0" };
+                sdf_shd_desc.fragment_func = .{ .source = hlsl_sdf_fs, .entry = "fs_main", .d3d11_target = "ps_4_0" };
+                sdf_shd_desc.attrs[0] = .{ .hlsl_sem_name = "POS", .hlsl_sem_index = 0 };
+                sdf_shd_desc.attrs[1] = .{ .hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 0 };
+                sdf_shd_desc.attrs[2] = .{ .hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 1 };
+                sdf_shd_desc.attrs[3] = .{ .hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 2 };
+                sdf_shd_desc.attrs[4] = .{ .hlsl_sem_name = "COLOR", .hlsl_sem_index = 0 };
+                sdf_shd_desc.attrs[5] = .{ .hlsl_sem_name = "COLOR", .hlsl_sem_index = 1 };
+            },
+            else => {
+                sdf_shd_desc.vertex_func = .{ .source = glsl_sdf_vs, .entry = "main" };
+                sdf_shd_desc.fragment_func = .{ .source = glsl_sdf_fs, .entry = "main" };
+                sdf_shd_desc.attrs[0] = .{ .glsl_name = "a_unit_pos" };
+                sdf_shd_desc.attrs[1] = .{ .glsl_name = "a_rect" };
+                sdf_shd_desc.attrs[2] = .{ .glsl_name = "a_radii" };
+                sdf_shd_desc.attrs[3] = .{ .glsl_name = "a_params" };
+                sdf_shd_desc.attrs[4] = .{ .glsl_name = "a_fill_col" };
+                sdf_shd_desc.attrs[5] = .{ .glsl_name = "a_border_col" };
+                sdf_shd_desc.uniform_blocks[0].glsl_uniforms[0] = .{
+                    .type = .FLOAT4,
+                    .glsl_name = "u_screen",
+                };
+            },
+        }
+        self.sdf_shd = sg.makeShader(sdf_shd_desc);
+
+        var sdf_pip_desc: sg.PipelineDesc = .{
+            .shader = self.sdf_shd,
+            .primitive_type = .TRIANGLES,
+            .index_type = .UINT16,
+            .label = "ziui-sdf-pipeline",
+        };
+        sdf_pip_desc.layout.buffers[0] = .{
+            .stride = 2 * @sizeOf(f32),
+            .step_func = .PER_VERTEX,
+        };
+        sdf_pip_desc.layout.buffers[1] = .{
+            .stride = @sizeOf(SdfRect),
+            .step_func = .PER_INSTANCE,
+        };
+        sdf_pip_desc.layout.attrs[0] = .{ .buffer_index = 0, .format = .FLOAT2, .offset = 0 };
+        sdf_pip_desc.layout.attrs[1] = .{ .buffer_index = 1, .format = .FLOAT4, .offset = @offsetOf(SdfRect, "x") };
+        sdf_pip_desc.layout.attrs[2] = .{ .buffer_index = 1, .format = .UBYTE4N, .offset = @offsetOf(SdfRect, "radii") };
+        sdf_pip_desc.layout.attrs[3] = .{ .buffer_index = 1, .format = .FLOAT2, .offset = @offsetOf(SdfRect, "border_w") };
+        sdf_pip_desc.layout.attrs[4] = .{ .buffer_index = 1, .format = .UBYTE4N, .offset = @offsetOf(SdfRect, "fill_rgba") };
+        sdf_pip_desc.layout.attrs[5] = .{ .buffer_index = 1, .format = .UBYTE4N, .offset = @offsetOf(SdfRect, "border_rgba") };
+        sdf_pip_desc.colors[0].blend = .{
+            .enabled = true,
+            .src_factor_rgb = .SRC_ALPHA,
+            .dst_factor_rgb = .ONE_MINUS_SRC_ALPHA,
+            .src_factor_alpha = .ONE,
+            .dst_factor_alpha = .ONE_MINUS_SRC_ALPHA,
+        };
+        sdf_pip_desc.depth = .{
+            .compare = .ALWAYS,
+            .write_enabled = false,
+        };
+        self.sdf_pip = sg.makePipeline(sdf_pip_desc);
+
         self.gpu_managed = true;
         self.ready = true;
         return true;
@@ -350,7 +696,12 @@ pub const Renderer2D = struct {
     /// Used by external GPU backends (such as the Linux GLES3/EGL multi-surface renderer).
     pub fn setupCpuOnly(self: *Renderer2D) bool {
         const verts = std.heap.c_allocator.alloc(Vertex2D, max_vertices) catch return false;
+        const sdf_rects = std.heap.c_allocator.alloc(SdfRect, max_sdf_rects) catch {
+            std.heap.c_allocator.free(verts);
+            return false;
+        };
         self.verts = verts;
+        self.sdf_rects = sdf_rects;
         self.gpu_managed = false;
         self.ready = true;
         return true;
@@ -361,6 +712,11 @@ pub const Renderer2D = struct {
         return verts[0 .. @as(usize, self.quad_count) * 4];
     }
 
+    pub fn sdfRectSlice(self: *const Renderer2D) []const SdfRect {
+        const rects = self.sdf_rects orelse return &.{};
+        return rects[0..self.sdf_rect_count];
+    }
+
     pub fn batchSlice(self: *const Renderer2D) []const DrawBatch {
         return self.batches[0..self.batch_count];
     }
@@ -368,6 +724,10 @@ pub const Renderer2D = struct {
     pub fn shutdown(self: *Renderer2D) void {
         if (self.ready) {
             if (self.gpu_managed) {
+                sg.destroyPipeline(self.sdf_pip);
+                sg.destroyShader(self.sdf_shd);
+                sg.destroyBuffer(self.sdf_inst_vbuf);
+                sg.destroyBuffer(self.sdf_unit_vbuf);
                 sg.destroyPipeline(self.pip);
                 sg.destroyShader(self.shd);
                 sg.destroyBuffer(self.ibuf);
@@ -375,6 +735,10 @@ pub const Renderer2D = struct {
             }
             self.gpu_managed = false;
             self.ready = false;
+        }
+        if (self.sdf_rects) |r| {
+            std.heap.c_allocator.free(r);
+            self.sdf_rects = null;
         }
         if (self.verts) |v| {
             std.heap.c_allocator.free(v);
@@ -388,10 +752,13 @@ pub const Renderer2D = struct {
         self.logical_w = @max(1.0, logical_w);
         self.logical_h = @max(1.0, logical_h);
         self.prev_quad_count = self.quad_count;
+        self.prev_sdf_rect_count = self.sdf_rect_count;
         self.prev_batch_count = self.batch_count;
         self.quad_count = 0;
+        self.sdf_rect_count = 0;
         self.batch_count = 0;
         self.overflow_warned = false;
+        self.sdf_overflow_warned = false;
         self.batch_overflow_warned = false;
         self.uploaded = false;
         const full = ScissorRect{ .x = 0, .y = 0, .w = self.fb_w, .h = self.fb_h };
@@ -410,6 +777,16 @@ pub const Renderer2D = struct {
         } else {
             self.scissor_overflow += 1;
         }
+    }
+
+    pub fn pushScissorLogical(self: *Renderer2D, x: f32, y: f32, w: f32, h: f32) void {
+        const sx = @as(f32, @floatFromInt(self.fb_w)) / self.logical_w;
+        const sy = @as(f32, @floatFromInt(self.fb_h)) / self.logical_h;
+        const x0: i32 = @max(0, @as(i32, @intFromFloat(@floor(x * sx))));
+        const y0: i32 = @max(0, @as(i32, @intFromFloat(@floor(y * sy))));
+        const x1: i32 = @max(x0, @as(i32, @intFromFloat(@ceil((x + @max(0.0, w)) * sx))));
+        const y1: i32 = @max(y0, @as(i32, @intFromFloat(@ceil((y + @max(0.0, h)) * sy))));
+        self.pushScissor(.{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 });
     }
 
     pub fn popScissor(self: *Renderer2D) void {
@@ -432,7 +809,8 @@ pub const Renderer2D = struct {
     fn ensureBatch(self: *Renderer2D, view: sg.View, sampler: sg.Sampler, is_rgba: bool) ?*DrawBatch {
         if (self.batch_count > 0) {
             const last = &self.batches[self.batch_count - 1];
-            if (last.scissor.eql(self.current_scissor) and
+            if (last.kind == .quad and
+                last.scissor.eql(self.current_scissor) and
                 last.view.id == view.id and
                 last.sampler.id == sampler.id and
                 last.is_rgba == is_rgba)
@@ -452,6 +830,29 @@ pub const Renderer2D = struct {
             .view = view,
             .sampler = sampler,
             .is_rgba = is_rgba,
+            .kind = .quad,
+        };
+        self.batch_count += 1;
+        return b;
+    }
+
+    fn ensureSdfBatch(self: *Renderer2D) ?*DrawBatch {
+        if (self.batch_count > 0) {
+            const last = &self.batches[self.batch_count - 1];
+            if (last.kind == .sdf_rect and last.scissor.eql(self.current_scissor)) {
+                return last;
+            }
+        }
+        if (self.batch_count >= max_batches) {
+            self.warnBatchOverflow();
+            return null;
+        }
+        const b = &self.batches[self.batch_count];
+        b.* = .{
+            .first_quad = self.sdf_rect_count,
+            .quad_count = 0,
+            .scissor = self.current_scissor,
+            .kind = .sdf_rect,
         };
         self.batch_count += 1;
         return b;
@@ -461,6 +862,13 @@ pub const Renderer2D = struct {
         if (@import("builtin").optimize == .debug and !self.overflow_warned) {
             self.overflow_warned = true;
             std.log.warn("ziui Renderer2D exceeded max_quads ({d}); subsequent quads dropped", .{max_quads});
+        }
+    }
+
+    fn warnSdfOverflow(self: *Renderer2D) void {
+        if (@import("builtin").optimize == .debug and !self.sdf_overflow_warned) {
+            self.sdf_overflow_warned = true;
+            std.log.warn("ziui Renderer2D exceeded max_sdf_rects ({d}); subsequent rounded rects dropped", .{max_sdf_rects});
         }
     }
 
@@ -554,6 +962,91 @@ pub const Renderer2D = struct {
         self.pushFilledRect(x, y + h - t, w, t, r, g, b, a);
         self.pushFilledRect(x, y + t, t, @max(0.0, h - t * 2.0), r, g, b, a);
         self.pushFilledRect(x + w - t, y + t, t, @max(0.0, h - t * 2.0), r, g, b, a);
+    }
+
+    fn clampRadiusByte(r: f32) u8 {
+        if (r <= 0.0) return 0;
+        return @intFromFloat(@round(std.math.clamp(r, 0.0, 255.0)));
+    }
+
+    /// Pushes an analytic SDF rounded rectangle with optional anti-aliased inner border and soft shadow feathering.
+    /// `radii` order is `(top_left, top_right, bottom_right, bottom_left)` in logical pixels.
+    pub fn pushRoundedRectEx(
+        self: *Renderer2D,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: [4]f32,
+        fill_rgba: u32,
+        border_w: f32,
+        border_rgba: u32,
+        softness: f32,
+    ) void {
+        if (w <= 0.0 or h <= 0.0) return;
+        // Fast path: crisp square filled rect without border or shadow stays on the 20B quad stream.
+        if (radii[0] <= 0.0 and radii[1] <= 0.0 and radii[2] <= 0.0 and radii[3] <= 0.0 and
+            border_w <= 0.0 and softness <= 0.0)
+        {
+            const uv = font_atlas.white_uv;
+            self.pushQuad(x, y, x + w, y + h, uv, uv, uv, uv, fill_rgba);
+            return;
+        }
+        if (self.sdf_rect_count >= max_sdf_rects) {
+            self.warnSdfOverflow();
+            return;
+        }
+        const rects = self.sdf_rects orelse return;
+        const batch = self.ensureSdfBatch() orelse return;
+
+        rects[self.sdf_rect_count] = .{
+            .x = x,
+            .y = y,
+            .w = w,
+            .h = h,
+            .radii = .{
+                clampRadiusByte(radii[0]),
+                clampRadiusByte(radii[1]),
+                clampRadiusByte(radii[2]),
+                clampRadiusByte(radii[3]),
+            },
+            .border_w = @max(0.0, border_w),
+            .softness = @max(0.0, softness),
+            .fill_rgba = fill_rgba,
+            .border_rgba = border_rgba,
+        };
+        self.sdf_rect_count += 1;
+        batch.quad_count += 1;
+    }
+
+    /// Pushes a uniform-radius SDF rounded rectangle with optional anti-aliased inner border.
+    pub fn pushRoundedRect(
+        self: *Renderer2D,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        fill_rgba: u32,
+        border_w: f32,
+        border_rgba: u32,
+    ) void {
+        self.pushRoundedRectEx(x, y, w, h, .{ radius, radius, radius, radius }, fill_rgba, border_w, border_rgba, 0.0);
+    }
+
+    /// Pushes a soft drop shadow behind a rounded rectangle.
+    pub fn pushSoftShadow(
+        self: *Renderer2D,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        blur: f32,
+        rgba: u32,
+    ) void {
+        if (blur <= 0.0 or w <= 0.0 or h <= 0.0) return;
+        self.pushRoundedRectEx(x, y, w, h, .{ radius, radius, radius, radius }, rgba, 0.0, 0, blur);
     }
 
     pub fn pushTriangle(
@@ -827,39 +1320,83 @@ pub const Renderer2D = struct {
         }
     }
 
-    /// Uploads vertex buffer & any dirty glyph atlas rows BEFORE sg.beginPass().
+    /// Uploads vertex buffer, SDF instance buffer & any dirty glyph atlas rows BEFORE sg.beginPass().
     pub fn upload(self: *Renderer2D, atlas: *font_atlas.FontAtlas) void {
         if (!self.ready or !self.gpu_managed) return;
         atlas.flushIfDirty();
-        if (self.quad_count == 0 or self.uploaded) return;
-        const verts = self.verts orelse return;
-        const used_verts = verts[0 .. @as(usize, self.quad_count) * 4];
-        sg.writeBufferTransient(.{
-            .src = .{ .data = sg.asRange(used_verts) },
-            .dst = .{ .buffer = self.vbuf },
-        });
+        if (self.uploaded) return;
+        if (self.quad_count > 0) {
+            if (self.verts) |verts| {
+                const used_verts = verts[0 .. @as(usize, self.quad_count) * 4];
+                sg.writeBufferTransient(.{
+                    .src = .{ .data = sg.asRange(used_verts) },
+                    .dst = .{ .buffer = self.vbuf },
+                });
+            }
+        }
+        if (self.sdf_rect_count > 0) {
+            if (self.sdf_rects) |rects| {
+                const used_rects = rects[0..self.sdf_rect_count];
+                sg.writeBufferTransient(.{
+                    .src = .{ .data = sg.asRange(used_rects) },
+                    .dst = .{ .buffer = self.sdf_inst_vbuf },
+                });
+            }
+        }
         self.uploaded = true;
     }
 
     /// Issues batched draw calls INSIDE sg.beginPass() .. sg.endPass().
     pub fn render(self: *Renderer2D, atlas: *const font_atlas.FontAtlas) void {
-        if (!self.ready or !self.gpu_managed or !atlas.ready or self.quad_count == 0 or self.batch_count == 0) return;
+        if (!self.ready or !self.gpu_managed or !atlas.ready or self.batch_count == 0) return;
+        if (self.quad_count == 0 and self.sdf_rect_count == 0) return;
 
         sg.applyViewport(0, 0, self.fb_w, self.fb_h, true);
-        sg.applyPipeline(self.pip);
 
+        const inv_dpi = self.logical_w / @as(f32, @floatFromInt(self.fb_w));
         const vs_params = VsParams{
             .inv_w = 1.0 / self.logical_w,
             .inv_h = 1.0 / self.logical_h,
+            .half_inv_dpi = 0.5 * inv_dpi,
         };
-        sg.applyUniforms(0, sg.asRange(&vs_params));
 
+        var active_kind: ?BatchKind = null;
         var bound_view_id: u32 = 0;
         var bound_smp_id: u32 = 0;
         var bound_is_rgba: ?bool = null;
 
         for (self.batches[0..self.batch_count]) |batch| {
             if (batch.quad_count == 0) continue;
+
+            if (batch.kind == .sdf_rect) {
+                if (active_kind != .sdf_rect) {
+                    sg.applyPipeline(self.sdf_pip);
+                    sg.applyUniforms(0, sg.asRange(&vs_params));
+                    active_kind = .sdf_rect;
+                    bound_view_id = 0;
+                    bound_smp_id = 0;
+                    bound_is_rgba = null;
+                }
+                var bind: sg.Bindings = .{};
+                bind.vertex_buffers[0] = self.sdf_unit_vbuf;
+                bind.vertex_buffers[1] = self.sdf_inst_vbuf;
+                bind.vertex_buffer_offsets[1] = @intCast(batch.first_quad * @sizeOf(SdfRect));
+                bind.index_buffer = self.ibuf;
+                sg.applyBindings(bind);
+                sg.applyScissorRect(batch.scissor.x, batch.scissor.y, batch.scissor.w, batch.scissor.h, true);
+                sg.draw(0, 6, batch.quad_count);
+                continue;
+            }
+
+            if (active_kind != .quad) {
+                sg.applyPipeline(self.pip);
+                sg.applyUniforms(0, sg.asRange(&vs_params));
+                active_kind = .quad;
+                bound_view_id = 0;
+                bound_smp_id = 0;
+                bound_is_rgba = null;
+            }
+
             const use_view = if (batch.view.id != 0) batch.view else atlas.view;
             const use_smp = if (batch.sampler.id != 0) batch.sampler else atlas.sampler;
 
@@ -891,9 +1428,35 @@ pub const Renderer2D = struct {
     }
 };
 
-test "Vertex2D is compact 20 bytes and packRgba packs little-endian RGBA8" {
+test "Vertex2D is compact 20 bytes, SdfRect is 36 bytes, and packRgba packs little-endian RGBA8" {
     try std.testing.expectEqual(@as(usize, 20), @sizeOf(Vertex2D));
+    try std.testing.expectEqual(@as(usize, 36), @sizeOf(SdfRect));
     try std.testing.expectEqual(@as(u32, 0xFF0080FF), packRgba(1.0, 128.0 / 255.0, 0.0, 1.0));
+}
+
+test "Renderer2D interleaves quad and sdf_rect batches in painter order" {
+    var r: Renderer2D = .{};
+    try std.testing.expect(r.setupCpuOnly());
+    defer r.shutdown();
+    r.beginFrame(800, 600, 800.0, 600.0);
+
+    // Square rect with no border uses fast quad path
+    r.pushRoundedRect(0, 0, 100, 40, 0.0, 0xFFFFFFFF, 0.0, 0);
+    // Rounded rect starts an sdf_rect batch
+    r.pushRoundedRect(10, 10, 80, 30, 6.0, 0xFF222222, 1.0, 0xFF444444);
+    r.pushSoftShadow(10, 14, 80, 30, 6.0, 10.0, 0x60000000);
+    // Subsequent quad starts a new quad batch (preserves z-order)
+    r.pushFilledRect(20, 20, 40, 10, 1.0, 1.0, 1.0, 1.0);
+
+    const batches = r.batchSlice();
+    try std.testing.expectEqual(@as(usize, 3), batches.len);
+    try std.testing.expectEqual(BatchKind.quad, batches[0].kind);
+    try std.testing.expectEqual(@as(u32, 1), batches[0].quad_count);
+    try std.testing.expectEqual(BatchKind.sdf_rect, batches[1].kind);
+    try std.testing.expectEqual(@as(u32, 2), batches[1].quad_count);
+    try std.testing.expectEqual(BatchKind.quad, batches[2].kind);
+    try std.testing.expectEqual(@as(u32, 1), batches[2].quad_count);
+    try std.testing.expectEqual(@as(usize, 2), r.sdfRectSlice().len);
 }
 
 test "ScissorRect.intersect computes nested intersection and clamps empty overlap" {
