@@ -608,7 +608,8 @@ fn renderNode(
             const c = theme.toneColor(node.spec.tone);
             const bg = Color{ .r = c.r, .g = c.g, .b = c.b, .a = 0.16 };
             const border = Color{ .r = c.r, .g = c.g, .b = c.b, .a = 0.55 };
-            drawRoundedRect(renderer, rect, theme.radius_sm, bg, 1.0, border);
+            const badge_r = if (node.spec.radius > 0.0) node.spec.radius else theme.radius_sm;
+            drawRoundedRect(renderer, rect, badge_r, bg, 1.0, border);
 
             const slot = slotForStyle(node.spec.text_style);
             const px = rect.x + (rect.w - node.cached_text_w) * 0.5;
