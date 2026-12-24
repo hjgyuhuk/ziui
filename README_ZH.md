@@ -17,7 +17,7 @@
   - 内置主题感知的 R8 字形伽马对比度校正（深/浅主题均清晰锐利）、嵌套 Scissor 裁剪栈与 `(view, sampler, R8/RGBA8)` 按需切批
 - **统一窗口抽象与 Linux 原生 Wayland 后端**（`src/platform/window.zig`、`src/platform/wayland/`）
   - 核心库与示例仅依赖 `ziui.window` + `sokol_gfx`（macOS / Windows 走 `sokol_app` 适配器；Linux 走自研原生 Wayland + EGL OpenGL 3.3 Core 后端，零 X11 依赖）
-  - Linux Wayland 协议栈：`xdg-shell`、`zxdg_decoration_manager_v1` 服务端标题栏 + 极简 32px CSD 回退（`windowTitleBar` + 8 方向边缘缩放，兼容 GNOME）、`wp_fractional_scale_v1` + `wp_viewporter` 分数缩放、`wp_cursor_shape_v1`、`wl_data_device_manager` 剪贴板、`zwp_text_input_v3` 中文 IME、按键连发定时器与按需 `poll()` + `wl_surface.frame` 帧节流（`eglSwapInterval(0)`）
+  - Linux Wayland 协议栈：`xdg-shell`、`zxdg_decoration_manager_v1` 服务端标题栏 + 极简 32px CSD 回退（`windowTitleBar` + 8 方向边缘缩放，兼容 GNOME）、`wp_fractional_scale_v1` + `wp_viewporter` 分数缩放、`wp_cursor_shape_v1`、`wl_data_device_manager` 非阻塞剪贴板、`zwp_text_input_v3` 中文 IME、按键连发定时器、按需 `poll()` + `wl_surface.frame` 帧节流（`eglSwapInterval(0)`），以及单 `EGLContext` 多表面 GLES3/EGL 宿主（`ziui.wayland_multi.MultiSurfaceHost` + `SharedUiResources`/`SurfaceContext` + `pollWithFds`）
 - **共享 `R8` 多字号字体图集、多语言与原生 IME**（`src/font_atlas.zig`、`src/font_backend/`、`src/platform/`）
   - Title / Body / Caption 3 档字号共用单张 `1024×1024` `R8` 纹理，通过 `copy_dst` + 脏行带增量上传，支持运行期跨屏 DPI 自动重建、整数物理像素基线对齐与满图集重置
   - 多语言支持：`##stable_id` 稳定节点 key 解耦、`ctx.setLocale()` 语言感知 CJK 异体字回退（macOS `CoreText` + Linux `Fontconfig` `FC_LANG` / `.ttc` `FC_INDEX`）与零分配 `UiStrings` 内置文案覆盖
@@ -25,7 +25,7 @@
 - **内置组件与键盘交互**（`src/widgets/`）
   - 容器与布局：`NavShell`（零分配 Header + 可伸缩侧边栏 + 横滑内容区 + TabBar 骨架）、`beginColumn`、`beginRow`、`beginCard`、`beginScrollArea` / `endScrollArea`（独立右侧槽位 + 可拖拽滚动条）、`beginVirtualList` / `endVirtualList`、`beginModal` / `endModal`、`windowTitleBar`（CSD 回退）、`endContainer`、`verticalSplitter`、`horizontalSplitter`、`spacer`、`separator`
   - 展示、导航与诊断：`label`、`labelEllipsis`、`textWrapped`、`section`、`metricRow`、`progressBar`、`spinner`、`badge`、`banner` / `dismissibleBanner`、`navItem` / `navItemWithBadge` / `navItemWithIcon`（`NavIcon`）、`image`（内嵌 `RGBA8` 纹理）、`selectableRow`、`treeNode`、`tableHeader` / `tableRow`、`tooltip`、`showToast`、`perfPanel`、`perfOverlay`
-  - 交互与菜单：`button`、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider`、`select`（支持 `↑`/`↓` + `Enter`）、`beginMenuBar` / `endMenuBar` / `beginMenu`、`menuButton`、`contextMenu`、`textInput` / `textInputWithPlaceholder` / `searchInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
+  - 交互与菜单：`button`（支持 `borderless`）、`toggle`、`checkbox`、`radio`、`tabs`、`segmented`、`collapsibleHeader`、`stepperInt`、`slider` / `sliderInt`、`select`（支持 `↑`/`↓` + `Enter`）、`beginMenuBar` / `endMenuBar` / `beginMenu`、`menuButton`、`contextMenu`、`textInput` / `textInputWithPlaceholder` / `searchInput`（UTF-8、鼠标/Shift 选区、`Cmd/Ctrl+A/C/V/X` 剪贴板、`Tab`/`Shift+Tab` 切焦点），以及全局 `beginDisabled` / `endDisabled` 与 `handleListNav`
 - **可插拔 2D 动效协议**（`src/motion/`，[doc/MOTION.md](doc/MOTION.md)）
   - 基于 Client ↔ Protocol ↔ Compositor 分层与零分配 `MotionEngine` VTable（`approach`、`evalPose`、`defaultDuration`）；通过 `ctx.motion` 一键热插拔（内置 `ziui.motion.basic`、`ziui.motion.wp` Metro 后端、`ziui.motion.none`、`BasicConfig`/`WpConfig` 或自定义后端），零 `UiNode`/Shader 侵入
 - **跟随系统深浅主题**：`setupResources()` 启动时自动跟随系统外观（macOS Dark/Light），并支持通过 `ctx.setThemeMode()` / `ctx.toggleThemeMode()` 随时切换
@@ -35,7 +35,7 @@
 | 平台 | 窗口 / 图形后端 | 字体后端 | 中文 IME 与文件对话框 | 状态 |
 |---|---|---|---|---|
 | macOS | `sokol_app` + Metal | CoreText + CGBitmapContext | `NSTextInputClient` / `NSOpenPanel`+`NSSavePanel` | 已验证 |
-| Linux | 原生 Wayland + EGL (OpenGL 3.3 Core) | FreeType2 + Fontconfig（`FC_LANG` + `.ttc`） | `zwp_text_input_v3` / `xdg-desktop-portal` | 代码已就绪（需 `wayland-client`、`wayland-egl`、`EGL`、`xkbcommon`、`freetype`、`fontconfig`） |
+| Linux | 原生 Wayland + EGL (OpenGL 3.3 Core & 多表面 GLES3) | FreeType2 + Fontconfig（`FC_LANG` + `.ttc`） | `zwp_text_input_v3` / `xdg-desktop-portal` | 已验证（需 `wayland-client`、`wayland-egl`、`EGL`、`GLESv2`、`xkbcommon`、`freetype`、`fontconfig`） |
 | Windows | `sokol_app` + D3D11 | DirectWrite | 预留 | 预留 stub（可交叉编译） |
 
 ## 目录结构
@@ -58,7 +58,8 @@
 └── examples/
     ├── demo.zig                 # GPU Instancing 3D 压测（最高 50 万实例）+ 全组件展示 Demo
     ├── canvas.zig               # 原生 sokol_gfx GPU 实例化 3D 渲染画布（Orbit/Wave/Vortex/Torus）
-    └── image_viewer.zig         # 基于 zigimg 的图片查看器（裁切 + 导出 PNG）
+    ├── image_viewer.zig         # 基于 zigimg 的图片查看器（裁切 + 导出 PNG）
+    └── multi_surface.zig        # Linux Wayland 多表面透明 GLES3/EGL 示例
 ```
 
 ## 在其他 Zig 项目中使用
@@ -115,6 +116,9 @@ zig build run
 # 运行图片查看器 Demo（支持拖放图片、框选裁切、导出 PNG）
 zig build run-viewer
 zig build run-viewer -- /path/to/image.png
+
+# 运行 Linux Wayland 多表面透明 GLES3/EGL 示例（仅 Linux）
+zig build run-multi
 
 # 发布优化模式运行
 zig build run -Doptimize=ReleaseFast

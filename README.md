@@ -17,7 +17,7 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
   - Theme-aware R8 glyph gamma correction (sharper light/dark text contrast), nested scissor stack, and automatic `(view, sampler, R8/RGBA8)` batch switching
 - **Unified Window Layer & Native Linux Wayland** (`src/platform/window.zig`, `src/platform/wayland/`)
   - Core UI, input, and examples depend only on `ziui.window` + `sokol_gfx` (macOS & Windows use the `sokol_app` adapter; Linux runs a native Wayland + EGL OpenGL 3.3 Core backend with zero X11 dependency)
-  - Linux Wayland stack: `xdg-shell`, `zxdg_decoration_manager_v1` SSD with minimal 32px CSD fallback (`windowTitleBar` + 8-edge resize for GNOME), `wp_fractional_scale_v1` + `wp_viewporter`, `wp_cursor_shape_v1`, `wl_data_device_manager` clipboard, `zwp_text_input_v3` CJK IME, key repeat timer, and demand-driven `poll()` + `wl_surface.frame` pacing (`eglSwapInterval(0)`)
+  - Linux Wayland stack: `xdg-shell`, `zxdg_decoration_manager_v1` SSD with minimal 32px CSD fallback (`windowTitleBar` + 8-edge resize for GNOME), `wp_fractional_scale_v1` + `wp_viewporter`, `wp_cursor_shape_v1`, `wl_data_device_manager` non-blocking clipboard, `zwp_text_input_v3` CJK IME, key repeat timer, demand-driven `poll()` + `wl_surface.frame` pacing (`eglSwapInterval(0)`), plus a shared-`EGLContext` multi-surface GLES3/EGL host (`ziui.wayland_multi.MultiSurfaceHost` + `SharedUiResources`/`SurfaceContext` + `pollWithFds`)
 - **Shared `R8` Multi-Size Font Atlas, i18n & Native IME** (`src/font_atlas.zig`, `src/font_backend/`, `src/platform/`)
   - Title, Body, and Caption share a single `1024×1024` `R8` texture updated incrementally by dirty row bands via `copy_dst` + staging buffer, with runtime DPI rescaling, physical-pixel baseline snapping, and clean shelf reset on overflow
   - Locale-aware CJK variant fallback via `ctx.setLocale()` (`CoreText` `CTFontCreateUIFontForLanguage`/`CTFontCreateForStringWithLanguage` on macOS, `Fontconfig` `FC_LANG` + `.ttc` `FC_INDEX` on Linux), stable `##id` key decoupling, and zero-allocation `UiStrings` overrides
@@ -25,7 +25,7 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
 - **Built-in Widgets & Interaction** (`src/widgets/`)
   - Layout & Containers: `NavShell` (zero-allocation header/collapsible pane/animated content/tabBar skeleton), `beginColumn`, `beginRow`, `beginCard`, `beginScrollArea` / `endScrollArea` (reserved right gutter, draggable thumb), `beginVirtualList` / `endVirtualList`, `beginModal` / `endModal`, `windowTitleBar` (CSD fallback), `endContainer`, `verticalSplitter`, `horizontalSplitter`, `spacer`, `separator`
   - Display, Navigation & Diagnostics: `label`, `labelEllipsis`, `textWrapped`, `section`, `metricRow`, `progressBar`, `spinner`, `badge`, `banner` / `dismissibleBanner`, `navItem` / `navItemWithBadge` / `navItemWithIcon` (`NavIcon`), `image`, `selectableRow`, `treeNode`, `tableHeader` / `tableRow`, `tooltip`, `showToast`, `perfPanel`, `perfOverlay`
-  - Controls & Menus: `button`, `toggle`, `checkbox`, `radio`, `tabs`, `segmented`, `collapsibleHeader`, `stepperInt`, `slider`, `select` (`↑`/`↓` + `Enter`), `beginMenuBar` / `endMenuBar` / `beginMenu`, `menuButton`, `contextMenu`, `textInput` / `textInputWithPlaceholder` / `searchInput` (UTF-8, click/drag & `Shift`+arrow selection, `Cmd/Ctrl+A/C/V/X` clipboard, `Tab`/`Shift+Tab` focus cycling), plus nested `beginDisabled` / `endDisabled` and `handleListNav`
+  - Controls & Menus: `button` (with `borderless` support), `toggle`, `checkbox`, `radio`, `tabs`, `segmented`, `collapsibleHeader`, `stepperInt`, `slider` / `sliderInt`, `select` (`↑`/`↓` + `Enter`), `beginMenuBar` / `endMenuBar` / `beginMenu`, `menuButton`, `contextMenu`, `textInput` / `textInputWithPlaceholder` / `searchInput` (UTF-8, click/drag & `Shift`+arrow selection, `Cmd/Ctrl+A/C/V/X` clipboard, `Tab`/`Shift+Tab` focus cycling), plus nested `beginDisabled` / `endDisabled` and `handleListNav`
 - **Pluggable 2D Motion Protocol** (`src/motion/`, [doc/MOTION.md](doc/MOTION.md))
   - Client ↔ Protocol ↔ Compositor separation via zero-allocation `MotionEngine` VTable (`approach`, `evalPose`, `defaultDuration`); hot-swappable on `ctx.motion` (`ziui.motion.basic`, `ziui.motion.wp` Metro backend, `ziui.motion.none`, `BasicConfig`/`WpConfig`, or custom backends) with zero `UiNode`/shader changes
 - **System-Synced Light / Dark Themes**: `setupResources()` automatically matches system appearance (macOS Light/Dark), with runtime switching via `ctx.setThemeMode()` / `ctx.toggleThemeMode()`
@@ -35,7 +35,7 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
 | Platform | Window / Graphics | Font Backend | CJK IME & File Dialogs | Status |
 |---|---|---|---|---|
 | macOS | `sokol_app` + Metal | CoreText + CGBitmapContext | `NSTextInputClient` / `NSOpenPanel`+`NSSavePanel` | Verified |
-| Linux | Native Wayland + EGL (OpenGL 3.3 Core) | FreeType2 + Fontconfig (`FC_LANG` + `.ttc`) | `zwp_text_input_v3` / `xdg-desktop-portal` | Ready (requires `wayland-client`, `wayland-egl`, `EGL`, `xkbcommon`, `freetype`, `fontconfig`) |
+| Linux | Native Wayland + EGL (OpenGL 3.3 Core & Multi-Surface GLES3) | FreeType2 + Fontconfig (`FC_LANG` + `.ttc`) | `zwp_text_input_v3` / `xdg-desktop-portal` | Verified (requires `wayland-client`, `wayland-egl`, `EGL`, `GLESv2`, `xkbcommon`, `freetype`, `fontconfig`) |
 | Windows | `sokol_app` + D3D11 | DirectWrite | Reserved | Stubbed (cross-compiles) |
 
 ## Project Layout
@@ -58,7 +58,8 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
 └── examples/
     ├── demo.zig                 # GPU-instanced 3D stress test (up to 500K instances) + full widget showcase
     ├── canvas.zig               # Native sokol_gfx GPU-instanced 3D scene renderer (Orbit/Wave/Vortex/Torus)
-    └── image_viewer.zig         # zigimg-powered image viewer with crop & PNG export
+    ├── image_viewer.zig         # zigimg-powered image viewer with crop & PNG export
+    └── multi_surface.zig        # Linux Wayland multi-surface + transparent GLES3/EGL showcase
 ```
 
 ## Integrating into Another Zig Project
@@ -115,6 +116,9 @@ zig build run
 # Run the image viewer demo (drag-and-drop, interactive crop, PNG export)
 zig build run-viewer
 zig build run-viewer -- /path/to/image.png
+
+# Run the Linux Wayland multi-surface GLES3/EGL demo (Linux only)
+zig build run-multi
 
 # Run with ReleaseFast optimizations
 zig build run -Doptimize=ReleaseFast
