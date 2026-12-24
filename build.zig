@@ -31,11 +31,20 @@ fn attachPlatformFontBackend(b: *std.Build, mod: *std.Build.Module, target: std.
                 .file = b.path("src/platform/wayland/wayland_backend.c"),
                 .flags = &.{"-std=c11"},
             });
+            mod.addCSourceFile(.{
+                .file = b.path("src/platform/wayland/gles3_renderer.c"),
+                .flags = &.{"-std=c11"},
+            });
+            mod.addCSourceFile(.{
+                .file = b.path("src/platform/wayland/multi_surface.c"),
+                .flags = &.{"-std=c11"},
+            });
             mod.linkSystemLibrary("freetype", .{});
             mod.linkSystemLibrary("fontconfig", .{});
             mod.linkSystemLibrary("wayland-client", .{});
             mod.linkSystemLibrary("wayland-egl", .{});
             mod.linkSystemLibrary("EGL", .{});
+            mod.linkSystemLibrary("GLESv2", .{});
             mod.linkSystemLibrary("xkbcommon", .{});
         },
         .windows => {
@@ -97,6 +106,28 @@ pub fn build(b: *std.Build) void {
 
     const run_step = b.step("run", "Run the ziui example demo");
     run_step.dependOn(&run_cmd.step);
+
+    // Linux Wayland multi-surface + transparent GLES3/EGL showcase
+    if (target.result.os.tag == .linux) {
+        const multi_exe = b.addExecutable(.{
+            .name = "ziui_multi_surface",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("examples/multi_surface.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "ziui", .module = ziui_mod },
+                },
+            }),
+        });
+        multi_exe.linker_allow_shlib_undefined = true;
+        b.installArtifact(multi_exe);
+
+        const run_multi_cmd = b.addRunArtifact(multi_exe);
+        run_multi_cmd.step.dependOn(b.getInstallStep());
+        const run_multi_step = b.step("run-multi", "Run the Linux Wayland multi-surface demo");
+        run_multi_step.dependOn(&run_multi_cmd.step);
+    }
 
     // Image viewer example consuming `ziui` + lazy `zigimg`
     if (b.lazyDependency("zigimg", .{

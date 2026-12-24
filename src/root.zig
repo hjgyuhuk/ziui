@@ -10,6 +10,7 @@ pub const font_atlas = @import("font_atlas.zig");
 pub const font_backend = @import("font_backend/backend.zig");
 pub const platform = @import("platform/platform.zig");
 pub const window = @import("platform/window.zig");
+pub const wayland_multi = @import("platform/wayland_multi.zig");
 pub const motion = @import("motion/motion.zig");
 
 pub const Context = ui.UiContext;
