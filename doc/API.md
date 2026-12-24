@@ -79,14 +79,17 @@ Exported directly from `ziui`:
 | Type | Definition / Fields | Notes |
 |---|---|---|
 | `Context` | Alias for `ui.UiContext` | Main UI state, input, theme, tree, renderer, and font atlas |
+| `SharedUiResources` | Shared font atlas, 2D renderer, theme, locale, and strings | Enables multiple independent `SurfaceContext` instances sharing one GPU/CPU atlas |
+| `SurfaceContext` | Alias for `ui.UiContext` (initialized via `initShared`) | Per-surface UI tree & input bound to a `SharedUiResources` with custom node capacity |
 | `Rect` | `{ x: f32, y: f32, w: f32, h: f32 }` | Methods: `containsPoint(px, py)`, `inset(pad)`, `intersect(other)`, `isEmpty()` |
 | `Axis` | `enum { vertical, horizontal }` | Layout direction |
 | `SizeSpec` | `union(enum) { pixels: f32, grow: f32, fit }` | Fixed logical pixels, proportional flex weight, or intrinsic content-fit size |
 | `TextStyle` | `enum { title, body, caption }` | Maps to shared `15pt / 13pt / 11pt` atlas slots |
+| `FontWeight` | `enum(u8) { regular, medium, semibold, bold }` | Cross-platform font weight (CoreText / FreeType2 + Fontconfig / DirectWrite stub) |
 | `Tone` | `enum { neutral, accent, success, warning, danger }` | Semantic status color |
 | `ThemeMode` | `enum { dark, light }` | Global theme preset selector |
 | `Color` | `{ r: f32, g: f32, b: f32, a: f32 = 1.0 }` | Constructors: `Color.fromHex(u24, alpha)`, `Color.fromHsv(h, s, v)`, `Color.mix(a, b, t)` |
-| `Theme` | Semantic palette struct | Constructors: `Theme.dark()`, `Theme.light()`, `Theme.forMode(mode)`, `theme.toneColor(tone)` |
+| `Theme` | Semantic palette + corner tokens (`radius_sm = 3`, `radius_md = 5`, `radius_lg = 8`) | Constructors: `Theme.dark()`, `Theme.light()`, `Theme.forMode(mode)`, `theme.toneColor(tone)` |
 | `UiStrings` | Zero-allocation `[]const u8` string table | Stored on `ctx.strings`; override to localize built-in placeholders and diagnostics labels |
 | `MotionEngine` | Zero-allocation VTable (`approach`, `evalPose`, `defaultDuration`) | Hot-swappable on `ctx.motion` (`ziui.motion.basic`, `ziui.motion.wp`, `ziui.motion.none`, `BasicConfig.engine()`, `WpConfig.engine()`, or custom backend) |
 | `Signal` | `{ hovered, pressed, released, clicked, dragging: bool }` | Returned by `interactWithNode` |
@@ -115,6 +118,7 @@ pub const ContainerOpts = struct {
     draw_surface_bg: bool = false,
     draw_border: bool = false,
     draw_right_border: bool = false,
+    radius: f32 = 0.0,
 };
 ```
 
@@ -128,6 +132,9 @@ pub const ContainerOpts = struct {
 |---|---|---|
 | `setupResources` | `fn (*Context, dpi_scale: f32) void` | Syncs initial theme to system appearance, initializes 2D renderer pipeline and shared `R8` font atlas. Call after `sg.setup()`. |
 | `shutdownResources` | `fn (*Context) void` | Releases platform IME hooks, font atlas, and GPU resources. Call before `sg.shutdown()`. |
+| `initShared` | `fn (shared: *SharedUiResources, allocator: Allocator, tree_capacity: usize) !SurfaceContext` | Creates a lightweight surface context backed by `shared` with a dynamically sized `UiTree`. |
+| `deinitSurface` | `fn (*SurfaceContext) void` | Releases the per-surface `UiTree` without tearing down `SharedUiResources`. |
+| `fontAtlas` / `renderer2dPtr` | `fn (*Context) *FontAtlas` / `fn (*Context) *Renderer2D` | Direct access to the underlying font atlas or 2D batch renderer (e.g. for custom SDF primitives or external GPU backends). |
 | `handleEvent` | `fn (*Context, ev: *const Event) void` | Feeds unified `ziui.window.Event` (mouse, wheel, keyboard, char, clipboard) into `ctx.input`. |
 | `handleSokolEvent` | `fn (*Context, ev: *const sapp.Event, dpi_scale: f32) void` | Legacy compatibility wrapper translating `sokol_app` events into `handleEvent()`. |
 | `beginFrame` | `fn (*Context, fb_w: i32, fb_h: i32, logical_w: f32, logical_h: f32, dt: f32) void` | Updates DPI scaling & EMA frame timing, ticks toasts, polls native IME, resets per-frame state, and opens the root node. |
@@ -155,7 +162,9 @@ pub const ContainerOpts = struct {
 | `stats` | `fn (*const Context) FrameStats` | Returns previous frame's node/cache statistics. |
 | `perfStats` | `fn (*const Context) PerfStats` | Returns smoothed FPS, frame ms, resolution/DPI, node pool, draw batches, text cache, and font atlas telemetry. |
 | `fontBackendName` | `fn () []const u8` | Returns active font backend name (e.g. `"CoreText"`, `"FreeType2"`, `"DirectWrite (stub)"`). |
-| `measureStyleText` | `fn (*Context, text_style: TextStyle, text: []const u8) f32` | Measures logical pixel width of UTF-8 text in the given style. |
+| `measureStyleText` | `fn (*Context, text_style: TextStyle, text: []const u8) f32` | Measures logical pixel width of UTF-8 text in the given style (default weight). |
+| `measureWeightedText` | `fn (*Context, text_style: TextStyle, weight: ?FontWeight, text: []const u8) f32` | Measures logical pixel width of UTF-8 text with an explicit `FontWeight` override. |
+| `measureWrappedTextHeight` | `fn (*Context, text_style: TextStyle, weight: ?FontWeight, text: []const u8, max_w: f32) f32` | Measures logical wrapped height for UTF-8 text within `max_w`. |
 | `drawOverlayText` | `fn (*Context, text_style: TextStyle, px: f32, py: f32, text: []const u8, color: Color) void` | Queues top-level text drawn after the UI tree (up to 8 per frame, UTF-8 safe). |
 
 ---
@@ -187,8 +196,11 @@ pub const ContainerOpts = struct {
 | Method | Signature | Description |
 |---|---|---|
 | `label` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void` | Single-line text label. |
+| `labelWithWeight` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, weight: FontWeight, muted: bool) void` | Single-line text label with explicit `FontWeight`. |
 | `labelEllipsis` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void` | Single-line label that truncates at a UTF-8 codepoint boundary with `...` when overflowing width. |
+| `labelEllipsisWithWeight` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, weight: FontWeight, muted: bool) void` | Single-line ellipsis label with explicit `FontWeight`. |
 | `textWrapped` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void` | Multi-line read-only wrapped text (up to 256 UTF-8 bytes) auto-sized on frame 1 during Pass 1 layout. |
+| `textWrappedWithWeight` | `fn (*Context, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, weight: FontWeight, muted: bool) void` | Multi-line wrapped text with explicit `FontWeight`. |
 | `selectableRow` | `fn (*Context, id_with_salt: []const u8, text: []const u8, selected: bool) RowResult` | Selectable list row with hover/selected highlight, ellipsis truncation, double-click (`0.35s`), and right-click detection. |
 | `treeNode` | `fn (*Context, label_with_salt: []const u8, depth: u16, expanded: ?*bool, selected: bool) TreeNodeResult` | Indented hierarchy row (`14px * depth`); pass `?*bool` for parent nodes (renders disclosure arrow) or `null` for leaves. |
 | `tableHeader` | `fn (*Context, id: []const u8, cols: []const TableColumn, sort: ?*TableSort, right_gutter: f32) bool` | Clickable sortable column header aligned by `cols`. Pass `ui_tree.scrollbar_gutter + padding` as `right_gutter` when paired with a scrollable body. |
@@ -197,7 +209,7 @@ pub const ContainerOpts = struct {
 | `metricRow` | `fn (*Context, label_text: []const u8, value_text: []const u8) void` | Key/value row (left label, right-aligned value). |
 | `progressBar` | `fn (*Context, id: []const u8, fraction: f32) void` | Horizontal progress bar (`fraction` clamped to `[0.0, 1.0]`). |
 | `spinner` | `fn (*Context, id: []const u8, size_px: f32) void` | Indeterminate rotating activity indicator (`size_px` clamped to `>= 10px`). Marks `has_active_anim = true` for `needsRedraw()`. |
-| `badge` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Compact content-fit status pill colored by `tone`. |
+| `badge` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Compact content-fit status pill colored by `tone` (uses `theme.radius_sm` by default; custom `NodeSpec.radius` supported on direct `.badge` nodes). |
 | `banner` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) void` | Inline contextual status banner with wrapped UTF-8 text (up to 256 bytes) and left 3px tone accent bar. |
 | `dismissibleBanner` | `fn (*Context, id_with_salt: []const u8, text: []const u8, tone: Tone) bool` | Inline status banner with a top-right `×` dismiss button; returns `true` on click (visibility managed by caller). |
 | `navItem` | `fn (*Context, label_with_salt: []const u8, active: bool) bool` | 30px sidebar navigation row with active accent bar, smooth hover transition, and UTF-8 ellipsis truncation. Returns `true` when clicked. |
@@ -215,7 +227,7 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 
 | Method | Signature | Description |
 |---|---|---|
-| `button` | `fn (*Context, label_with_salt: []const u8, selected: bool) bool` | Clickable button; highlighted with accent style when `selected` is `true`. |
+| `button` | `fn (*Context, label_with_salt: []const u8, selected: bool) bool` | Clickable button with SDF rounded corners and ellipsis overflow; highlighted with accent style when `selected` is `true` (direct `.button` nodes also support `NodeSpec.borderless` and `NodeSpec.radius`). |
 | `toggle` | `fn (*Context, label_with_salt: []const u8, value: *bool) bool` | Pill toggle switch bound to `value.*`. |
 | `checkbox` | `fn (*Context, label_with_salt: []const u8, checked: *bool) bool` | Checkbox bound to `checked.*`. |
 | `radio` | `fn (*Context, label_with_salt: []const u8, selected: bool) bool` | Radio option; returns `true` when clicked. |
@@ -224,6 +236,7 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 | `collapsibleHeader` | `fn (*Context, label_with_salt: []const u8, expanded: *bool) bool` | Clickable fold header toggling `expanded.*`. |
 | `stepperInt` | `fn (*Context, label_with_salt: []const u8, value: *i32, min_val: i32, max_val: i32, step: i32) bool` | `-` / value / `+` integer stepper clamped to `[min_val, max_val]`. |
 | `slider` | `fn (*Context, label_with_salt: []const u8, value: *f32, min_val: f32, max_val: f32) bool` | Draggable float slider over `[min_val, max_val]`. |
+| `sliderInt` | `fn (*Context, label_with_salt: []const u8, value: *i32, min_val: i32, max_val: i32) bool` | Draggable integer slider over `[min_val, max_val]` with rounded step snapping. |
 | `select` | `fn (*Context, label_with_salt: []const u8, items: []const []const u8, active_idx: *usize) bool` | Dropdown selector with a top-level popup menu (`↑`/`↓` + `Enter` + click outside to cancel). |
 | `contextMenu` | `fn (*Context, id: []const u8, items: []const MenuItem) ?usize` | Right-click context menu bound to the preceding widget/container; supports shortcuts, separators, and disabled items. Returns clicked item index or `null`. |
 | `beginMenuBar` | `fn (*Context, id: []const u8) void` | Opens a 28px horizontal top menu bar container. Pair with `endMenuBar()`. |
@@ -240,7 +253,7 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 
 | Symbol | Signature | Description |
 |---|---|---|
-| `ziui.formatLabel` | `fn (buf: []u8, comptime fmt: []const u8, args: anytype, fallback: []const u8) []const u8` | Stack-buffer `std.fmt.bufPrint` wrapper returning `fallback` on overflow. |
+| `ziui.formatLabel` | `fn (buf: []u8, comptime fmt: []const u8, args: anytype, fallback: []const u8) []const u8` | Stack-buffer `std.mem.print` wrapper returning `fallback` on overflow. |
 | `ziui.normalizeRange` | `fn (v: f32, min_val: f32, max_val: f32) f32` | Maps `v` in `[min_val, max_val]` to `[0.0, 1.0]`. |
 | `ziui.lerp` | `fn (a: f32, b: f32, t: f32) f32` | Linear interpolation `a + (b - a) * t`. |
 | `ziui.setMaxDrawables` | `fn (count: i32) void` | On macOS, sets `CAMetalLayer.maximumDrawableCount` (valid `2..3`) to reduce swapchain memory. No-op on other platforms. |
@@ -262,3 +275,37 @@ For utility apps (see `examples/image_viewer.zig`) that do not need continuous 6
 1. Reset a short `redraw_cooldown` (e.g. `0.45s`) on every `sapp.Event`, active drag, or when `ziui.Context.hasPendingImeActivity()` is `true`.
 2. When `redraw_cooldown <= 0`, return early from `frame()` without rebuilding UI or submitting a GPU pass.
 3. After `ui_ctx.endFrame()`, if `ui_ctx.needsRedraw()` is `true` (atlas reset mid-frame, active hover/active/toast animation, or `Tab` focus transition), extend `redraw_cooldown` so animations finish smoothly before idling at ~0% CPU.
+
+---
+
+## 8. Multi-Surface & Low-Level 2D Primitives
+
+### `SharedUiResources`
+
+For multi-window or multi-surface apps (see `examples/multi_surface.zig`):
+
+| Method | Signature | Description |
+|---|---|---|
+| `setupSokol` / `setupCpuOnly` | `fn (*SharedUiResources, dpi_scale: f32) bool` | Initializes shared `FontAtlas` + `Renderer2D` (use `setupCpuOnly` when driving an external GLES3/EGL backend or unit tests). |
+| `shutdown` | `fn (*SharedUiResources) void` | Releases shared atlas and renderer resources. |
+| `prepareFrame` | `fn (*SharedUiResources, dpi_scale: f32, allow_dpi_shrink: bool) void` | Updates DPI scale and resets font atlas if needed before rendering surfaces. |
+| `setThemeMode` / `toggleThemeMode` | `fn (*SharedUiResources, mode: ThemeMode) void` / `fn (*SharedUiResources) ThemeMode` | Updates shared theme and R8 glyph gamma across all bound surfaces. |
+| `setLocale` / `locale` | `fn (*SharedUiResources, locale_tag: []const u8) bool` / `fn (*const SharedUiResources) []const u8` | Sets shared BCP-47 font locale and invalidates the shared glyph atlas. |
+
+### `ziui.wayland_multi.MultiSurfaceHost` (Linux)
+
+Shared-`EGLContext` Wayland multi-surface GLES3 host (`src/platform/wayland_multi.zig`, no-op/error stubs on non-Linux targets):
+
+- **Lifecycle & Surfaces**: `init()`, `deinit()`, `createWindow(title, w, h, transparent)`, `createShellSurface(w, h, transparent)`, `createBackdropSurface(w, h)`, `commitBackdropSurface(id)`, `resizeSurface(id, w, h)`, `destroySurface(id)`, `setInputRegion(id, ?Rect)`, `setCursorShape(shape)`.
+- **Event Loop & Rendering**: `poll(timeout_ms)`, `pollWithFd(timeout_ms, extra_fd, out_ready)`, `pollWithFds(timeout_ms, extra_fds, out_ready)`, `nextEvent()`, `canDraw(id)`, `needsRedraw(id)`, `requestRedraw(id)`, `surfaceSize(id)`, `renderSurface(id, ctx, clear_color)`, `monotonicSeconds()`.
+
+### `Renderer2D` SDF & Texture Primitives
+
+Low-level drawing helpers on `ctx.renderer2dPtr()` (`src/renderer2d.zig`):
+
+| Method | Signature | Description |
+|---|---|---|
+| `pushRoundedRect` | `fn (*Renderer2D, x, y, w, h, radius: f32, fill_rgba: u32, border_w: f32, border_rgba: u32) void` | Pushes an instanced analytic SDF rounded rectangle with optional anti-aliased inner border. |
+| `pushRoundedRectEx` | `fn (*Renderer2D, x, y, w, h: f32, radii: [4]f32, fill_rgba: u32, border_w: f32, border_rgba: u32, softness: f32) void` | Per-corner SDF rounded rect (`radii` order: `top_left, top_right, bottom_right, bottom_left`) with optional feathering. |
+| `pushSoftShadow` | `fn (*Renderer2D, x, y, w, h, radius, blur: f32, rgba: u32) void` | Pushes a soft analytic drop shadow behind a rounded rectangle. |
+| `pushImageRegion` | `fn (*Renderer2D, x, y, w, h, uv_x0, uv_y0, uv_x1, uv_y1: f32, view: sg.View, sampler: sg.Sampler) void` | Draws a sub-rectangle UV region of an `RGBA8` texture view (e.g. sprite/icon atlas). |
