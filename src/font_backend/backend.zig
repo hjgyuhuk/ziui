@@ -1,5 +1,12 @@
 const builtin = @import("builtin");
 
+pub const FontWeight = enum(u8) {
+    regular = 0,
+    medium = 1,
+    semibold = 2,
+    bold = 3,
+};
+
 pub const Glyph = extern struct {
     u0: f32 = 0.0,
     v0: f32 = 0.0,
@@ -35,12 +42,13 @@ const impl = switch (builtin.target.os.tag) {
 
 pub const backend_name: []const u8 = impl.backend_name;
 
-pub fn queryMetrics(font_size_px: f32, out_metrics: *Metrics) bool {
-    return impl.queryMetrics(font_size_px, out_metrics);
+pub fn queryMetrics(font_size_px: f32, weight: FontWeight, out_metrics: *Metrics) bool {
+    return impl.queryMetrics(font_size_px, weight, out_metrics);
 }
 
 pub fn rasterizeGlyph(
     font_size_px: f32,
+    weight: FontWeight,
     codepoint: u21,
     max_w: i32,
     max_h: i32,
@@ -49,7 +57,7 @@ pub fn rasterizeGlyph(
 ) bool {
     const required: usize = @intCast(@max(0, max_w) * @max(0, max_h));
     if (out_gray_pixels.len < required) return false;
-    return impl.rasterizeGlyph(font_size_px, codepoint, max_w, max_h, out_gray_pixels, out_info);
+    return impl.rasterizeGlyph(font_size_px, weight, codepoint, max_w, max_h, out_gray_pixels, out_info);
 }
 
 pub fn setLocale(locale: []const u8) void {

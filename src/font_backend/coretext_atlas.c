@@ -20,10 +20,11 @@ typedef struct ZiuiMetrics {
     float cap_height_px;
 } ZiuiMetrics;
 
-#define ZIUI_CT_FONT_CACHE_CAP 8
+#define ZIUI_CT_FONT_CACHE_CAP 16
 
 typedef struct CachedFont {
     float size_px;
+    uint8_t weight;
     CTFontRef font;
 } CachedFont;
 
@@ -60,21 +61,91 @@ static CGColorSpaceRef get_gray_space(void) {
     return g_gray_space;
 }
 
-static CTFontRef get_cached_ui_font(float font_size_px) {
+static CTFontRef create_weighted_ui_font(float font_size_px, uint8_t weight) {
+    CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (CGFloat)font_size_px, g_locale_cf);
+    if (!base) {
+        base = CTFontCreateWithName(CFSTR("Helvetica Neue"), (CGFloat)font_size_px, NULL);
+    }
+    if (!base || weight == 0) return base;
+
+    // Apple NSFontWeight values: Medium = 0.23, Semibold = 0.30, Bold = 0.40
+    double ct_weight = 0.0;
+    if (weight == 1) {
+        ct_weight = 0.23;
+    } else if (weight == 2) {
+        ct_weight = 0.30;
+    } else {
+        ct_weight = 0.40;
+    }
+
+    CFNumberRef weight_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &ct_weight);
+    if (weight_num) {
+        const void *trait_keys[1] = { kCTFontWeightTrait };
+        const void *trait_vals[1] = { weight_num };
+        CFDictionaryRef traits = CFDictionaryCreate(
+            kCFAllocatorDefault,
+            trait_keys,
+            trait_vals,
+            1,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks
+        );
+        CFRelease(weight_num);
+        if (traits) {
+            const void *attr_keys[1] = { kCTFontTraitsAttribute };
+            const void *attr_vals[1] = { traits };
+            CFDictionaryRef attrs = CFDictionaryCreate(
+                kCFAllocatorDefault,
+                attr_keys,
+                attr_vals,
+                1,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks
+            );
+            CFRelease(traits);
+            if (attrs) {
+                CTFontDescriptorRef base_desc = CTFontCopyFontDescriptor(base);
+                if (base_desc) {
+                    CTFontDescriptorRef weighted_desc = CTFontDescriptorCreateCopyWithAttributes(base_desc, attrs);
+                    CFRelease(base_desc);
+                    if (weighted_desc) {
+                        CTFontRef weighted = CTFontCreateCopyWithAttributes(base, 0.0, NULL, weighted_desc);
+                        CFRelease(weighted_desc);
+                        if (weighted) {
+                            CFRelease(attrs);
+                            CFRelease(base);
+                            return weighted;
+                        }
+                    }
+                }
+                CFRelease(attrs);
+            }
+        }
+    }
+
+    if (weight >= 2) {
+        CTFontRef emph = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, (CGFloat)font_size_px, g_locale_cf);
+        if (emph) {
+            CFRelease(base);
+            return emph;
+        }
+    }
+    return base;
+}
+
+static CTFontRef get_cached_ui_font(float font_size_px, uint8_t weight) {
     for (int32_t i = 0; i < g_font_cache_count; ++i) {
-        if (fabsf(g_font_cache[i].size_px - font_size_px) < 0.05f) {
+        if (g_font_cache[i].weight == weight && fabsf(g_font_cache[i].size_px - font_size_px) < 0.05f) {
             return g_font_cache[i].font;
         }
     }
 
-    CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (CGFloat)font_size_px, g_locale_cf);
-    if (!font) {
-        font = CTFontCreateWithName(CFSTR("Helvetica Neue"), (CGFloat)font_size_px, NULL);
-    }
+    CTFontRef font = create_weighted_ui_font(font_size_px, weight);
     if (!font) return NULL;
 
     if (g_font_cache_count < ZIUI_CT_FONT_CACHE_CAP) {
         g_font_cache[g_font_cache_count].size_px = font_size_px;
+        g_font_cache[g_font_cache_count].weight = weight;
         g_font_cache[g_font_cache_count].font = font;
         g_font_cache_count++;
     } else {
@@ -82,6 +153,7 @@ static CTFontRef get_cached_ui_font(float font_size_px) {
         CFRelease(g_font_cache[0].font);
         memmove(&g_font_cache[0], &g_font_cache[1], sizeof(CachedFont) * (ZIUI_CT_FONT_CACHE_CAP - 1));
         g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].size_px = font_size_px;
+        g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].weight = weight;
         g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].font = font;
     }
     return font;
@@ -99,9 +171,9 @@ void ziui_coretext_shutdown(void) {
     }
 }
 
-bool ziui_coretext_query_metrics(float font_size_px, ZiuiMetrics *out_metrics) {
+bool ziui_coretext_query_metrics(float font_size_px, uint8_t weight, ZiuiMetrics *out_metrics) {
     if (!out_metrics || font_size_px <= 0.0f) return false;
-    CTFontRef font = get_cached_ui_font(font_size_px);
+    CTFontRef font = get_cached_ui_font(font_size_px, weight);
     if (!font) return false;
 
     out_metrics->ascent_px = (float)CTFontGetAscent(font);
@@ -112,6 +184,7 @@ bool ziui_coretext_query_metrics(float font_size_px, ZiuiMetrics *out_metrics) {
 
 bool ziui_coretext_rasterize_glyph(
     float font_size_px,
+    uint8_t weight,
     uint32_t codepoint,
     int32_t max_w,
     int32_t max_h,
@@ -123,7 +196,7 @@ bool ziui_coretext_rasterize_glyph(
     }
     memset(out_info, 0, sizeof(ZiuiGlyphBitmapInfo));
 
-    CTFontRef base_font = get_cached_ui_font(font_size_px);
+    CTFontRef base_font = get_cached_ui_font(font_size_px, weight);
     if (!base_font) return false;
 
     UniChar utf16[2];

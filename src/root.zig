@@ -45,6 +45,7 @@ pub const Rect = ui_tree.Rect;
 pub const Axis = ui_tree.Axis;
 pub const SizeSpec = ui_tree.SizeSpec;
 pub const TextStyle = ui_tree.TextStyle;
+pub const FontWeight = ui_tree.FontWeight;
 pub const Tone = ui_tree.Tone;
 pub const NavIcon = ui_tree.NavIcon;
 pub const Signal = ui_tree.Signal;

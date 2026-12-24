@@ -114,6 +114,13 @@ pub const TextStyle = enum {
     caption,
 };
 
+pub const FontWeight = enum(u8) {
+    regular = 0,
+    medium = 1,
+    semibold = 2,
+    bold = 3,
+};
+
 pub const Signal = struct {
     hovered: bool = false,
     pressed: bool = false,
@@ -136,6 +143,7 @@ pub const NodeSpec = struct {
     draw_right_border: bool = false,
     clip_scroll: bool = false,
     text_style: TextStyle = .body,
+    font_weight: ?FontWeight = null,
     muted_text: bool = false,
     ellipsis: bool = false,
     selected: bool = false,
@@ -550,7 +558,7 @@ pub const UiTree = struct {
         return null;
     }
 
-    /// Updates cached primary text & width only when content hash, style, or DPI epoch changes.
+    /// Updates cached primary text & width only when content hash, style, weight, or DPI epoch changes.
     pub fn syncTextCache(
         self: *UiTree,
         idx: NodeIdx,
@@ -562,7 +570,7 @@ pub const UiTree = struct {
         if (idx == null_node) return;
         var node = &self.nodes[idx];
         const copy_len = clampToUtf8Boundary(text, max_label_bytes);
-        const h = hashTextWithStyle(text, style, self.text_cache_epoch);
+        const h = hashTextWithStyleAndWeight(text, style, node.spec.font_weight, self.text_cache_epoch);
         if (node.text_hash == h and node.text_len == copy_len) {
             self.stats.text_cache_hits += 1;
             return;
@@ -573,6 +581,32 @@ pub const UiTree = struct {
         node.text_len = @intCast(copy_len);
         node.text_hash = h;
         node.cached_text_w = measure_fn(measure_ctx, style, node.textSlice());
+    }
+
+    /// Updates cached primary text & width using an explicit font weight.
+    pub fn syncTextCacheWeighted(
+        self: *UiTree,
+        idx: NodeIdx,
+        text: []const u8,
+        style: TextStyle,
+        weight: ?FontWeight,
+        measure_ctx: anytype,
+        comptime measure_fn: fn (@TypeOf(measure_ctx), TextStyle, ?FontWeight, []const u8) f32,
+    ) void {
+        if (idx == null_node) return;
+        var node = &self.nodes[idx];
+        const copy_len = clampToUtf8Boundary(text, max_label_bytes);
+        const h = hashTextWithStyleAndWeight(text, style, weight, self.text_cache_epoch);
+        if (node.text_hash == h and node.text_len == copy_len) {
+            self.stats.text_cache_hits += 1;
+            return;
+        }
+
+        self.stats.text_cache_misses += 1;
+        @memcpy(node.text_buf[0..copy_len], text[0..copy_len]);
+        node.text_len = @intCast(copy_len);
+        node.text_hash = h;
+        node.cached_text_w = measure_fn(measure_ctx, style, weight, node.textSlice());
     }
 
     /// Updates cached secondary value text & width (used by metric rows and sliders).
@@ -600,7 +634,7 @@ pub const UiTree = struct {
         node.cached_value_w = measure_fn(measure_ctx, style, node.valueSlice());
     }
 
-    fn noopWrappedHeight(_: void, text_style: TextStyle, _: []const u8, _: f32) f32 {
+    fn noopWrappedHeight(_: void, text_style: TextStyle, _: ?FontWeight, _: []const u8, _: f32) f32 {
         return switch (text_style) {
             .title => 22.0,
             .body => 18.0,
@@ -617,7 +651,7 @@ pub const UiTree = struct {
     pub fn layoutTreeWithMeasure(
         self: *UiTree,
         measure_ctx: anytype,
-        comptime measure_wrapped_h_fn: fn (@TypeOf(measure_ctx), TextStyle, []const u8, f32) f32,
+        comptime measure_wrapped_h_fn: fn (@TypeOf(measure_ctx), TextStyle, ?FontWeight, []const u8, f32) f32,
     ) void {
         if (self.root_idx != null_node) {
             const root_w = self.nodes[self.root_idx].rect.w;
@@ -638,7 +672,7 @@ pub const UiTree = struct {
         idx: NodeIdx,
         avail_w: f32,
         measure_ctx: anytype,
-        comptime measure_wrapped_h_fn: fn (@TypeOf(measure_ctx), TextStyle, []const u8, f32) f32,
+        comptime measure_wrapped_h_fn: fn (@TypeOf(measure_ctx), TextStyle, ?FontWeight, []const u8, f32) f32,
     ) void {
         var node = &self.nodes[idx];
         const constrained_w = switch (node.spec.size_x) {
@@ -658,6 +692,7 @@ pub const UiTree = struct {
                 .wrapped_text => measure_wrapped_h_fn(
                     measure_ctx,
                     node.spec.text_style,
+                    node.spec.font_weight,
                     node.valueSlice(),
                     @max(16.0, constrained_w),
                 ),
@@ -667,6 +702,7 @@ pub const UiTree = struct {
                     const wrapped_h = measure_wrapped_h_fn(
                         measure_ctx,
                         node.spec.text_style,
+                        node.spec.font_weight,
                         node.valueSlice(),
                         text_w,
                     );
@@ -902,7 +938,12 @@ pub fn hashBytes(seed: u64, bytes: []const u8) u64 {
 }
 
 fn hashTextWithStyle(text: []const u8, style: TextStyle, epoch: u32) u64 {
-    const seed: u64 = 0x9E3779B97F4A7C15 ^ (@as(u64, epoch) << 8) ^ @as(u64, @backingInt(style));
+    return hashTextWithStyleAndWeight(text, style, null, epoch);
+}
+
+fn hashTextWithStyleAndWeight(text: []const u8, style: TextStyle, weight: ?FontWeight, epoch: u32) u64 {
+    const w_bits: u64 = if (weight) |w| (@as(u64, @intFromEnum(w)) + 1) else 0;
+    const seed: u64 = 0x9E3779B97F4A7C15 ^ (@as(u64, epoch) << 8) ^ (@as(u64, @backingInt(style)) << 3) ^ w_bits;
     return hashBytes(seed, text);
 }
 
@@ -1026,7 +1067,7 @@ test "UiTree preserves node state across display label localization when ##id st
     try std.testing.expectEqual(@as(u16, 4), tree.nodes[idx_zh].cursor_pos);
 }
 
-fn dummyWrappedMeasure(_: void, _: TextStyle, text: []const u8, max_w: f32) f32 {
+fn dummyWrappedMeasure(_: void, _: TextStyle, _: ?FontWeight, text: []const u8, max_w: f32) f32 {
     const chars_per_line = @max(@as(f32, 1.0), @floor(max_w / 10.0));
     const lines = @ceil(@as(f32, @floatFromInt(text.len)) / chars_per_line);
     return @max(@as(f32, 1.0), lines) * 18.0;

@@ -127,6 +127,17 @@ pub const TooltipCmd = struct {
 };
 
 pub fn label(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+    labelWithWeight(ctx, id_with_salt, text, text_style, null, muted);
+}
+
+pub fn labelWithWeight(
+    ctx: *UiContext,
+    id_with_salt: []const u8,
+    text: []const u8,
+    text_style: TextStyle,
+    weight: ?ui_tree.FontWeight,
+    muted: bool,
+) void {
     const h: f32 = switch (text_style) {
         .title => 22.0,
         .body => 18.0,
@@ -137,13 +148,25 @@ pub fn label(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, text_s
         .size_x = .{ .grow = 1.0 },
         .size_y = .{ .pixels = h },
         .text_style = text_style,
+        .font_weight = weight,
         .muted_text = muted,
     });
-    ctx.tree.syncTextCache(idx, text, text_style, ctx, UiContext.measureStyleText);
+    ctx.tree.syncTextCacheWeighted(idx, text, text_style, weight, ctx, UiContext.measureWeightedText);
 }
 
 /// Single-line label that truncates with "..." at UTF-8 boundaries when narrower than text width.
 pub fn labelEllipsis(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+    labelEllipsisWithWeight(ctx, id_with_salt, text, text_style, null, muted);
+}
+
+pub fn labelEllipsisWithWeight(
+    ctx: *UiContext,
+    id_with_salt: []const u8,
+    text: []const u8,
+    text_style: TextStyle,
+    weight: ?ui_tree.FontWeight,
+    muted: bool,
+) void {
     const h: f32 = switch (text_style) {
         .title => 22.0,
         .body => 18.0,
@@ -154,19 +177,32 @@ pub fn labelEllipsis(ctx: *UiContext, id_with_salt: []const u8, text: []const u8
         .size_x = .{ .grow = 1.0 },
         .size_y = .{ .pixels = h },
         .text_style = text_style,
+        .font_weight = weight,
         .muted_text = muted,
         .ellipsis = true,
     });
-    ctx.tree.syncTextCache(idx, text, text_style, ctx, UiContext.measureStyleText);
+    ctx.tree.syncTextCacheWeighted(idx, text, text_style, weight, ctx, UiContext.measureWeightedText);
 }
 
 /// Multi-line read-only wrapped text (up to 256 UTF-8 bytes) auto-sized during Pass 1 layout.
 pub fn textWrapped(ctx: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
+    textWrappedWithWeight(ctx, id_with_salt, text, text_style, null, muted);
+}
+
+pub fn textWrappedWithWeight(
+    ctx: *UiContext,
+    id_with_salt: []const u8,
+    text: []const u8,
+    text_style: TextStyle,
+    weight: ?ui_tree.FontWeight,
+    muted: bool,
+) void {
     const idx = ctx.tree.acquireNode(id_with_salt, .{
         .kind = .wrapped_text,
         .size_x = .{ .grow = 1.0 },
         .size_y = .fit,
         .text_style = text_style,
+        .font_weight = weight,
         .muted_text = muted,
     });
     if (idx == ui_tree.null_node) return;

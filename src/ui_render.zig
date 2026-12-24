@@ -42,10 +42,26 @@ fn mulAlpha(c: Color, a: f32) Color {
 
 pub fn slotForStyle(text_style: TextStyle) font_atlas.FontSlot {
     return switch (text_style) {
-        .title => .title,
+        .title => .title_semibold,
         .body => .body,
         .caption => .caption,
     };
+}
+
+pub fn slotForStyleAndWeight(text_style: TextStyle, weight: ?ui_tree.FontWeight) font_atlas.FontSlot {
+    const w = weight orelse return slotForStyle(text_style);
+    const style_idx: u8 = switch (text_style) {
+        .title => 0,
+        .body => 1,
+        .caption => 2,
+    };
+    const atlas_w: font_atlas.FontWeight = switch (w) {
+        .regular => .regular,
+        .medium => .medium,
+        .semibold => .semibold,
+        .bold => .bold,
+    };
+    return font_atlas.FontSlot.fromStyleAndWeight(style_idx, atlas_w);
 }
 
 pub fn renderTree(
@@ -189,7 +205,7 @@ fn renderNode(
             else
                 theme.text_primary;
             const alpha = if (node.spec.disabled) base_color.a * 0.45 else base_color.a;
-            const slot = slotForStyle(node.spec.text_style);
+            const slot = slotForStyleAndWeight(node.spec.text_style, node.spec.font_weight);
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
             const pad = node.spec.padding;
             if (node.spec.ellipsis) {
@@ -201,7 +217,7 @@ fn renderNode(
         .wrapped_text => {
             const color = if (node.spec.muted_text) theme.text_muted else theme.text_primary;
             const alpha = if (node.spec.disabled) color.a * 0.45 else color.a;
-            const slot = slotForStyle(node.spec.text_style);
+            const slot = slotForStyleAndWeight(node.spec.text_style, node.spec.font_weight);
             const line_h: f32 = switch (node.spec.text_style) {
                 .title => 22.0,
                 .body => 18.0,
@@ -257,7 +273,8 @@ fn renderNode(
             }
             const fg = if (node.spec.sort_dir != 0) theme.text_primary else theme.text_muted;
             const alpha = if (node.spec.disabled) fg.a * 0.45 else fg.a;
-            const py = rect.y + (rect.h + atlas.capHeightLogical(.caption)) * 0.5 - atlas.ascentLogical(.caption);
+            const header_slot = font_atlas.FontSlot.caption_semibold;
+            const py = rect.y + (rect.h + atlas.capHeightLogical(header_slot)) * 0.5 - atlas.ascentLogical(header_slot);
             var label_max_w = @max(0.0, rect.w - 12.0);
             if (node.spec.sort_dir != 0) {
                 const sx = rect.x + rect.w - 10.0;
@@ -269,7 +286,7 @@ fn renderNode(
                 }
                 label_max_w = @max(0.0, label_max_w - 14.0);
             }
-            renderer.pushTextEllipsis(atlas, .caption, rect.x + 6.0, py, label_max_w, node.textSlice(), fg.r, fg.g, fg.b, alpha);
+            renderer.pushTextEllipsis(atlas, header_slot, rect.x + 6.0, py, label_max_w, node.textSlice(), fg.r, fg.g, fg.b, alpha);
         },
         .separator => {
             drawFilledRect(renderer, .{ .x = rect.x, .y = rect.y + rect.h * 0.5, .w = rect.w, .h = 1.0 }, theme.border);
@@ -860,7 +877,7 @@ fn renderNode(
                 }
             }
 
-            const slot = slotForStyle(node.spec.text_style);
+            const slot = slotForStyleAndWeight(node.spec.text_style, node.spec.font_weight orelse (if (node.spec.selected) .semibold else null));
             const py = rect.y + (rect.h + atlas.capHeightLogical(slot)) * 0.5 - atlas.ascentLogical(slot);
             renderer.pushTextEllipsis(atlas, slot, rect.x + left_pad, py, label_max_w, node.textSlice(), fg.r, fg.g, fg.b, fg.a * disabled_scale);
         },

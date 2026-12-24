@@ -31,6 +31,7 @@ pub const Rect = ui_tree.Rect;
 pub const Axis = ui_tree.Axis;
 pub const SizeSpec = ui_tree.SizeSpec;
 pub const TextStyle = ui_tree.TextStyle;
+pub const FontWeight = ui_tree.FontWeight;
 pub const Tone = ui_tree.Tone;
 pub const Signal = ui_tree.Signal;
 pub const FrameStats = ui_tree.FrameStats;
@@ -351,7 +352,11 @@ pub const UiContext = struct {
         return self.fontAtlas().measureWidth(ui_render.slotForStyle(text_style), text);
     }
 
-    pub fn measureWrappedTextHeight(self: *UiContext, text_style: TextStyle, text: []const u8, max_w: f32) f32 {
+    pub fn measureWeightedText(self: *UiContext, text_style: TextStyle, weight: ?FontWeight, text: []const u8) f32 {
+        return self.fontAtlas().measureWidth(ui_render.slotForStyleAndWeight(text_style, weight), text);
+    }
+
+    pub fn measureWrappedTextHeight(self: *UiContext, text_style: TextStyle, weight: ?FontWeight, text: []const u8, max_w: f32) f32 {
         const line_h: f32 = switch (text_style) {
             .title => 22.0,
             .body => 18.0,
@@ -359,7 +364,7 @@ pub const UiContext = struct {
         };
         return renderer2d.Renderer2D.measureWrappedHeight(
             self.fontAtlas(),
-            ui_render.slotForStyle(text_style),
+            ui_render.slotForStyleAndWeight(text_style, weight),
             text,
             max_w,
             line_h,
@@ -870,11 +875,20 @@ pub const UiContext = struct {
     pub fn label(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
         widgets.display.label(self, id_with_salt, text, text_style, muted);
     }
+    pub fn labelWithWeight(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, weight: FontWeight, muted: bool) void {
+        widgets.display.labelWithWeight(self, id_with_salt, text, text_style, weight, muted);
+    }
     pub fn labelEllipsis(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
         widgets.display.labelEllipsis(self, id_with_salt, text, text_style, muted);
     }
+    pub fn labelEllipsisWithWeight(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, weight: FontWeight, muted: bool) void {
+        widgets.display.labelEllipsisWithWeight(self, id_with_salt, text, text_style, weight, muted);
+    }
     pub fn textWrapped(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, muted: bool) void {
         widgets.display.textWrapped(self, id_with_salt, text, text_style, muted);
+    }
+    pub fn textWrappedWithWeight(self: *UiContext, id_with_salt: []const u8, text: []const u8, text_style: TextStyle, weight: FontWeight, muted: bool) void {
+        widgets.display.textWrappedWithWeight(self, id_with_salt, text, text_style, weight, muted);
     }
     pub fn selectableRow(self: *UiContext, id_with_salt: []const u8, text: []const u8, selected: bool) widgets.display.RowResult {
         return widgets.display.selectableRow(self, id_with_salt, text, selected);

@@ -6,15 +6,40 @@ const font_backend = @import("font_backend/backend.zig");
 
 pub const Glyph = font_backend.Glyph;
 pub const Metrics = font_backend.Metrics;
+pub const FontWeight = font_backend.FontWeight;
 pub const backend_name: []const u8 = font_backend.backend_name;
+
+pub const style_count: usize = 3;
+pub const weight_count: usize = 4;
+pub const slot_count: usize = style_count * weight_count;
 
 pub const FontSlot = enum(u8) {
     title = 0,
     body = 1,
     caption = 2,
+    title_medium = 3,
+    body_medium = 4,
+    caption_medium = 5,
+    title_semibold = 6,
+    body_semibold = 7,
+    caption_semibold = 8,
+    title_bold = 9,
+    body_bold = 10,
+    caption_bold = 11,
+
+    pub fn styleIndex(self: FontSlot) usize {
+        return @as(usize, @intFromEnum(self)) % style_count;
+    }
+
+    pub fn weight(self: FontSlot) FontWeight {
+        return @enumFromInt(@as(u8, @intFromEnum(self) / @as(u8, style_count)));
+    }
+
+    pub fn fromStyleAndWeight(style_idx: u8, w: FontWeight) FontSlot {
+        return @enumFromInt(@as(u8, @intFromEnum(w)) * @as(u8, style_count) + (style_idx % @as(u8, style_count)));
+    }
 };
 
-pub const slot_count: usize = 3;
 pub const atlas_dim: i32 = 1024;
 const atlas_pixel_count: usize = @intCast(atlas_dim * atlas_dim);
 const glyph_scratch_dim: i32 = 128;
@@ -89,8 +114,8 @@ pub const FontAtlas = struct {
     staging_buf: sg.Buffer = .{},
 
     dpi_scale: f32 = 1.0,
-    sizes_logical: [slot_count]f32 = .{ 15.0, 13.0, 11.0 },
-    font_sizes_px: [slot_count]f32 = .{ 15.0, 13.0, 11.0 },
+    sizes_logical: [style_count]f32 = .{ 15.0, 13.0, 11.0 },
+    font_sizes_px: [style_count]f32 = .{ 15.0, 13.0, 11.0 },
     metrics: [slot_count]Metrics = @splat(.{}),
 
     gray_pixels: ?[]u8 = null,
@@ -123,7 +148,7 @@ pub const FontAtlas = struct {
         return std.math.clamp((used_y / @as(f32, @floatFromInt(atlas_dim))) * 100.0, 0.0, 100.0);
     }
 
-    pub fn setup(self: *FontAtlas, sizes_logical: [slot_count]f32, dpi_scale: f32) bool {
+    pub fn setup(self: *FontAtlas, sizes_logical: [style_count]f32, dpi_scale: f32) bool {
         self.sizes_logical = sizes_logical;
         const gray = std.heap.c_allocator.alloc(u8, atlas_pixel_count) catch return false;
         self.gray_pixels = gray;
@@ -169,7 +194,7 @@ pub const FontAtlas = struct {
 
     /// Initializes CPU-side glyph rasterization and shelf packing without creating Sokol GPU objects.
     /// Used by external GPU backends (such as the Linux GLES3/EGL multi-surface renderer).
-    pub fn setupCpuOnly(self: *FontAtlas, sizes_logical: [slot_count]f32, dpi_scale: f32) bool {
+    pub fn setupCpuOnly(self: *FontAtlas, sizes_logical: [style_count]f32, dpi_scale: f32) bool {
         self.sizes_logical = sizes_logical;
         const gray = std.heap.c_allocator.alloc(u8, atlas_pixel_count) catch return false;
         self.gray_pixels = gray;
@@ -265,13 +290,17 @@ pub const FontAtlas = struct {
         const scale = @max(1.0, dpi_scale);
         self.dpi_scale = scale;
 
-        for (0..slot_count) |i| {
+        for (0..style_count) |i| {
             self.font_sizes_px[i] = self.sizes_logical[i] * scale;
-            if (!font_backend.queryMetrics(self.font_sizes_px[i], &self.metrics[i])) {
+        }
+        for (0..slot_count) |i| {
+            const slot: FontSlot = @enumFromInt(@as(u8, @intCast(i)));
+            const size_px = self.font_sizes_px[slot.styleIndex()];
+            if (!font_backend.queryMetrics(size_px, slot.weight(), &self.metrics[i])) {
                 self.metrics[i] = .{
-                    .ascent_px = self.font_sizes_px[i] * 0.8,
-                    .descent_px = self.font_sizes_px[i] * 0.2,
-                    .cap_height_px = self.font_sizes_px[i] * 0.7,
+                    .ascent_px = size_px * 0.8,
+                    .descent_px = size_px * 0.2,
+                    .cap_height_px = size_px * 0.7,
                 };
             }
         }
@@ -295,8 +324,8 @@ pub const FontAtlas = struct {
         self.dirty_y0 = 0;
         self.dirty_y1 = atlas_dim;
 
-        // Pre-warm ASCII 32..126 across all 3 font sizes
-        const slots = [_]FontSlot{ .title, .body, .caption };
+        // Pre-warm ASCII 32..126 across default semantic slots (other weights rasterize on demand)
+        const slots = [_]FontSlot{ .title_semibold, .body, .caption };
         for (slots) |slot| {
             var cp: u21 = 32;
             while (cp <= 126) : (cp += 1) {
@@ -373,8 +402,8 @@ pub const FontAtlas = struct {
 
         var scratch: [glyph_scratch_bytes]u8 = undefined;
         var info: font_backend.GlyphBitmapInfo = .{};
-        const size_px = self.font_sizes_px[@backingInt(slot)];
-        if (!font_backend.rasterizeGlyph(size_px, cp, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info)) {
+        const size_px = self.font_sizes_px[slot.styleIndex()];
+        if (!font_backend.rasterizeGlyph(size_px, slot.weight(), cp, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info)) {
             // Cache zero-width placeholder so missing/oversized codepoints never trigger per-frame atlas resets
             self.cache.put(slot, cp, .{});
             return .rasterize_failed;
@@ -470,20 +499,28 @@ test "decodeUtf8Codepoint decodes 1..4 byte UTF-8 sequences" {
     try std.testing.expectError(error.InvalidUtf8, decodeUtf8Codepoint("A", 2));
 }
 
-test "Platform font backend rasterizes ASCII and CJK glyphs with cached handles" {
+test "Platform font backend rasterizes ASCII, CJK, and weighted glyphs with cached handles" {
     if (builtin.target.os.tag == .windows) return;
     defer font_backend.shutdown();
 
     var metrics: Metrics = .{};
-    try std.testing.expect(font_backend.queryMetrics(26.0, &metrics));
+    try std.testing.expect(font_backend.queryMetrics(26.0, .regular, &metrics));
     try std.testing.expect(metrics.ascent_px > 0.0);
+
+    var bold_metrics: Metrics = .{};
+    try std.testing.expect(font_backend.queryMetrics(26.0, .bold, &bold_metrics));
+    try std.testing.expect(bold_metrics.ascent_px > 0.0);
 
     var scratch: [glyph_scratch_bytes]u8 = undefined;
     var info_a: font_backend.GlyphBitmapInfo = .{};
-    try std.testing.expect(font_backend.rasterizeGlyph(26.0, 'A', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_a));
+    try std.testing.expect(font_backend.rasterizeGlyph(26.0, .regular, 'A', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_a));
     try std.testing.expect(info_a.width > 0 and info_a.height > 0 and info_a.advance_x_px > 0.0);
 
+    var info_a_bold: font_backend.GlyphBitmapInfo = .{};
+    try std.testing.expect(font_backend.rasterizeGlyph(26.0, .bold, 'A', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_a_bold));
+    try std.testing.expect(info_a_bold.width > 0 and info_a_bold.height > 0 and info_a_bold.advance_x_px > 0.0);
+
     var info_cjk: font_backend.GlyphBitmapInfo = .{};
-    try std.testing.expect(font_backend.rasterizeGlyph(26.0, 0x4E2D, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_cjk));
+    try std.testing.expect(font_backend.rasterizeGlyph(26.0, .semibold, 0x4E2D, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_cjk));
     try std.testing.expect(info_cjk.width > 0 and info_cjk.height > 0 and info_cjk.advance_x_px > 0.0);
 }
