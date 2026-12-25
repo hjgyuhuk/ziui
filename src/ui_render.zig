@@ -618,11 +618,15 @@ fn renderNode(
         },
         .image_box => {
             if (node.img_view_id != 0 and node.img_sampler_id != 0) {
-                renderer.pushImage(
+                renderer.pushImageRegion(
                     rect.x,
                     rect.y,
                     rect.w,
                     rect.h,
+                    node.img_u0,
+                    node.img_v0,
+                    node.img_u1,
+                    node.img_v1,
                     sg.View{ .id = node.img_view_id },
                     sg.Sampler{ .id = node.img_sampler_id },
                 );

@@ -296,8 +296,8 @@ For multi-window or multi-surface apps (see `examples/multi_surface.zig`):
 
 Shared-`EGLContext` Wayland multi-surface GLES3 host (`src/platform/wayland_multi.zig`, no-op/error stubs on non-Linux targets):
 
-- **Lifecycle & Surfaces**: `init()`, `deinit()`, `createWindow(title, w, h, transparent)`, `createShellSurface(w, h, transparent)`, `createBackdropSurface(w, h)`, `commitBackdropSurface(id)`, `resizeSurface(id, w, h)`, `destroySurface(id)`, `setInputRegion(id, ?Rect)`, `setCursorShape(shape)`.
-- **Event Loop & Rendering**: `poll(timeout_ms)`, `pollWithFd(timeout_ms, extra_fd, out_ready)`, `pollWithFds(timeout_ms, extra_fds, out_ready)`, `nextEvent()`, `canDraw(id)`, `needsRedraw(id)`, `requestRedraw(id)`, `surfaceSize(id)`, `renderSurface(id, ctx, clear_color)`, `monotonicSeconds()`.
+- **Lifecycle & Surfaces**: `init()`, `deinit()`, `createWindow(title, w, h, transparent)`, `createShellSurface(w, h, transparent)`, `createBackdropSurface(w, h)`, `commitBackdropSurface(id)`, `createShmSurface(w, h)`, `commitShmSolid(id, w, h, xrgb8888)`, `commitShmXrgb(id, w, h, buf_w, buf_h, xrgb_pixels)`, `resizeSurface(id, w, h)`, `destroySurface(id)`, `setInputRegion(id, ?Rect)`, `setCursorShape(shape)`.
+- **Event Loop, Input & Rendering**: `poll(timeout_ms)`, `pollWithFd(timeout_ms, extra_fd, out_ready)`, `pollWithFds(timeout_ms, extra_fds, out_ready)`, `nextEvent()`, `canDraw(id)`, `needsRedraw(id)`, `requestRedraw(id)`, `surfaceSize(id)`, `currentModifiers()`, `keyboardSurfaceId()`, `pollSurfaceIme(id, ctx)`, `syncSurfaceIme(id, ctx)`, `renderSurface(id, ctx, clear_color)`, `renderSurfaceWithOpacity(id, ctx, clear_color, opacity)`, `monotonicSeconds()`.
 
 ### `Renderer2D` SDF & Texture Primitives
 
@@ -308,4 +308,4 @@ Low-level drawing helpers on `ctx.renderer2dPtr()` (`src/renderer2d.zig`):
 | `pushRoundedRect` | `fn (*Renderer2D, x, y, w, h, radius: f32, fill_rgba: u32, border_w: f32, border_rgba: u32) void` | Pushes an instanced analytic SDF rounded rectangle with optional anti-aliased inner border. |
 | `pushRoundedRectEx` | `fn (*Renderer2D, x, y, w, h: f32, radii: [4]f32, fill_rgba: u32, border_w: f32, border_rgba: u32, softness: f32) void` | Per-corner SDF rounded rect (`radii` order: `top_left, top_right, bottom_right, bottom_left`) with optional feathering. |
 | `pushSoftShadow` | `fn (*Renderer2D, x, y, w, h, radius, blur: f32, rgba: u32) void` | Pushes a soft analytic drop shadow behind a rounded rectangle. |
-| `pushImageRegion` | `fn (*Renderer2D, x, y, w, h, uv_x0, uv_y0, uv_x1, uv_y1: f32, view: sg.View, sampler: sg.Sampler) void` | Draws a sub-rectangle UV region of an `RGBA8` texture view (e.g. sprite/icon atlas). |
+| `pushImageRegion` | `fn (*Renderer2D, x, y, w, h, uv_x0, uv_y0, uv_x1, uv_y1: f32, view: sg.View, sampler: sg.Sampler) void` | Draws a sub-rectangle UV region of an `RGBA8` texture view (e.g. sprite/icon atlas). `.image_box` nodes in `UiNode` also expose `img_u0`/`img_v0`/`img_u1`/`img_v1` (default `0..1`) and render through `pushImageRegion`. |

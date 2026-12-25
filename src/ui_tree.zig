@@ -199,6 +199,10 @@ pub const UiNode = struct {
     cached_preedit_w: f32 = 0.0,
     img_view_id: u32 = 0,
     img_sampler_id: u32 = 0,
+    img_u0: f32 = 0.0,
+    img_v0: f32 = 0.0,
+    img_u1: f32 = 1.0,
+    img_v1: f32 = 1.0,
 
     // Retained text measurement cache
     text_hash: u64 = 0,

@@ -59,6 +59,9 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
     extern fn ziui_ms_create_shell_surface(width: i32, height: i32, transparent: bool) i32;
     extern fn ziui_ms_create_backdrop_surface(logical_w: i32, logical_h: i32) i32;
     extern fn ziui_ms_commit_backdrop_surface(id: i32) void;
+    extern fn ziui_ms_create_shm_surface(logical_w: i32, logical_h: i32) i32;
+    extern fn ziui_ms_commit_shm_solid(id: i32, logical_w: i32, logical_h: i32, xrgb8888: u32) bool;
+    extern fn ziui_ms_commit_shm_xrgb(id: i32, logical_w: i32, logical_h: i32, buf_w: i32, buf_h: i32, xrgb_pixels: [*]const u8) bool;
     extern fn ziui_ms_set_cursor_shape(shape: u32) void;
     extern fn ziui_ms_resize_surface(id: i32, logical_w: i32, logical_h: i32) void;
     extern fn ziui_ms_get_display() ?*anyopaque;
@@ -77,6 +80,18 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
     extern fn ziui_ms_poll_fds(timeout_ms: i32, extra_fds: [*]const i32, out_ready: [*]bool, extra_count: i32) bool;
     extern fn ziui_ms_pop_event(out_ev: *ZiuiMsEvent) bool;
     extern fn ziui_ms_monotonic_sec() f64;
+    extern fn ziui_ms_current_modifiers() u8;
+    extern fn ziui_ms_keyboard_surface_id() i32;
+    extern fn ziui_ms_ime_set_active(surface_id: i32, active: bool, caret_x: f32, caret_y: f32, caret_h: f32) void;
+    extern fn ziui_ms_ime_poll(
+        surface_id: i32,
+        out_commit: [*]u8,
+        commit_cap: usize,
+        out_commit_len: *usize,
+        out_preedit: [*]u8,
+        preedit_cap: usize,
+        out_preedit_len: *usize,
+    ) void;
 
     extern fn ziui_gles3_init() bool;
     extern fn ziui_gles3_shutdown() void;
@@ -93,6 +108,7 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
         clear_b: f32,
         clear_a: f32,
         text_gamma: f32,
+        surface_opacity: f32,
         verts: [*]const renderer2d.Vertex2D,
         vert_count: u32,
         sdf_rects: [*]const renderer2d.SdfRect,
@@ -204,6 +220,25 @@ pub const MultiSurfaceHost = struct {
         linux_ffi.ziui_ms_commit_backdrop_surface(id);
     }
 
+    pub fn createShmSurface(_: *MultiSurfaceHost, logical_w: i32, logical_h: i32) !SurfaceId {
+        if (builtin.target.os.tag != .linux) return error.UnsupportedPlatform;
+        const id = linux_ffi.ziui_ms_create_shm_surface(logical_w, logical_h);
+        if (id < 0) return error.SurfaceCreateFailed;
+        return id;
+    }
+
+    pub fn commitShmSolid(_: *MultiSurfaceHost, id: SurfaceId, logical_w: i32, logical_h: i32, xrgb8888: u32) bool {
+        if (builtin.target.os.tag != .linux) return false;
+        return linux_ffi.ziui_ms_commit_shm_solid(id, logical_w, logical_h, xrgb8888);
+    }
+
+    pub fn commitShmXrgb(_: *MultiSurfaceHost, id: SurfaceId, logical_w: i32, logical_h: i32, buf_w: i32, buf_h: i32, xrgb_pixels: []const u8) bool {
+        if (builtin.target.os.tag != .linux or buf_w <= 0 or buf_h <= 0) return false;
+        const need: usize = @intCast(buf_w * buf_h * 4);
+        if (xrgb_pixels.len < need) return false;
+        return linux_ffi.ziui_ms_commit_shm_xrgb(id, logical_w, logical_h, buf_w, buf_h, xrgb_pixels.ptr);
+    }
+
     pub fn setCursorShape(_: *MultiSurfaceHost, shape: u32) void {
         if (builtin.target.os.tag != .linux) return;
         linux_ffi.ziui_ms_set_cursor_shape(shape);
@@ -298,9 +333,59 @@ pub const MultiSurfaceHost = struct {
         return linux_ffi.ziui_ms_monotonic_sec();
     }
 
+    pub fn pollSurfaceIme(_: *const MultiSurfaceHost, id: SurfaceId, ctx: *ui.SurfaceContext) void {
+        if (builtin.target.os.tag != .linux or id < 0) return;
+        var commit_buf: [128]u8 = undefined;
+        var commit_len: usize = 0;
+        var preedit_buf: [64]u8 = undefined;
+        var preedit_len: usize = 0;
+        linux_ffi.ziui_ms_ime_poll(
+            id,
+            &commit_buf,
+            commit_buf.len,
+            &commit_len,
+            &preedit_buf,
+            preedit_buf.len,
+            &preedit_len,
+        );
+        if (commit_len > 0) {
+            ctx.input.pushUtf8(commit_buf[0..commit_len]);
+        }
+        if (preedit_len > 0) {
+            const n = @min(preedit_len, ctx.input.preedit_utf8.len);
+            @memcpy(ctx.input.preedit_utf8[0..n], preedit_buf[0..n]);
+            ctx.input.preedit_len = n;
+        } else {
+            ctx.input.preedit_len = 0;
+        }
+    }
+
+    pub fn syncSurfaceIme(_: *const MultiSurfaceHost, id: SurfaceId, ctx: *const ui.SurfaceContext) void {
+        if (builtin.target.os.tag != .linux or id < 0) return;
+        linux_ffi.ziui_ms_ime_set_active(
+            id,
+            ctx.focused_key != 0 and ctx.ime_caret_valid,
+            ctx.ime_caret_x,
+            ctx.ime_caret_y,
+            ctx.ime_caret_h,
+        );
+    }
+
     pub fn iconAtlasTexId(self: *const MultiSurfaceHost) u32 {
         if (builtin.target.os.tag != .linux or !self.gles_ready) return 0;
         return linux_ffi.ziui_gles3_icon_atlas_tex_id();
+    }
+
+    /// Returns the active Wayland keyboard modifier bitmask (bit0=Shift, bit1=Ctrl, bit2=Alt, bit3=Super).
+    pub fn currentModifiers(_: *const MultiSurfaceHost) u8 {
+        if (builtin.target.os.tag != .linux) return 0;
+        return linux_ffi.ziui_ms_current_modifiers();
+    }
+
+    /// Returns the `SurfaceId` that currently holds `wl_keyboard` focus, or `-1` if none.
+    pub fn keyboardSurfaceId(_: *const MultiSurfaceHost) SurfaceId {
+        if (builtin.target.os.tag != .linux) return -1;
+        return linux_ffi.ziui_ms_keyboard_surface_id();
     }
 
     pub fn uploadIconAtlasRows(self: *MultiSurfaceHost, surface_id: SurfaceId, y0: i32, rows: i32, rgba_pixels: []const u8) void {
@@ -341,6 +426,17 @@ pub const MultiSurfaceHost = struct {
     /// Uploads dirty FontAtlas rows (if any), renders `ctx`'s recorded 2D batches into `id`,
     /// and swaps with non-blocking `eglSwapInterval(0)` + `wl_surface.frame` pacing.
     pub fn renderSurface(self: *MultiSurfaceHost, id: SurfaceId, ctx: *ui.SurfaceContext, clear: style.Color) void {
+        self.renderSurfaceWithOpacity(id, ctx, clear, 1.0);
+    }
+
+    /// Same as `renderSurface`, applying a uniform premultiplied post-pass `opacity` in `[0, 1]`.
+    pub fn renderSurfaceWithOpacity(
+        self: *MultiSurfaceHost,
+        id: SurfaceId,
+        ctx: *ui.SurfaceContext,
+        clear: style.Color,
+        opacity: f32,
+    ) void {
         if (builtin.target.os.tag != .linux or !self.gles_ready) return;
         if (!linux_ffi.ziui_ms_make_current(id)) return;
 
@@ -396,6 +492,7 @@ pub const MultiSurfaceHost = struct {
             clear.b,
             clear.a,
             rend.text_gamma,
+            std.math.clamp(opacity, 0.0, 1.0),
             v_ptr,
             @intCast(verts.len),
             r_ptr,

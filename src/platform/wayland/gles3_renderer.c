@@ -16,6 +16,7 @@
 #define ZIUI_MAX_INDICES (ZIUI_MAX_QUADS * 6)
 #define ZIUI_MAX_SDF_RECTS 4096
 #define ZIUI_ATLAS_DIM 1024
+#define ZIUI_ICON_ATLAS_DIM 512
 
 typedef struct {
     float x, y;
@@ -323,7 +324,7 @@ bool ziui_gles3_init(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ZIUI_ATLAS_DIM, ZIUI_ATLAS_DIM, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ZIUI_ICON_ATLAS_DIM, ZIUI_ICON_ATLAS_DIM, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     g_gl.ready = true;
@@ -363,10 +364,10 @@ uint32_t ziui_gles3_icon_atlas_tex_id(void) {
 }
 
 void ziui_gles3_upload_icon_rows(int32_t y0, int32_t rows, const uint8_t *rgba_pixels) {
-    if (!g_gl.ready || !g_gl.icon_atlas_tex || !rgba_pixels || rows <= 0) return;
+    if (!g_gl.ready || !g_gl.icon_atlas_tex || !rgba_pixels || rows <= 0 || y0 < 0 || y0 + rows > ZIUI_ICON_ATLAS_DIM) return;
     glBindTexture(GL_TEXTURE_2D, g_gl.icon_atlas_tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, ZIUI_ATLAS_DIM, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba_pixels);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, ZIUI_ICON_ATLAS_DIM, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba_pixels);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -388,6 +389,7 @@ void ziui_gles3_render(
     float clear_b,
     float clear_a,
     float text_gamma,
+    float surface_opacity,
     const ZiuiGlesVertex *verts,
     uint32_t vert_count,
     const ZiuiGlesSdfRect *sdf_rects,
@@ -494,5 +496,30 @@ void ziui_gles3_render(
     }
 
     glDisable(GL_SCISSOR_TEST);
+
+    if (surface_opacity < 0.999f) {
+        float op = surface_opacity < 0.0f ? 0.0f : surface_opacity;
+        const ZiuiGlesVertex fade_quad[4] = {
+            { 0.0f,      0.0f,      0.0f, 0.0f, 0 },
+            { logical_w, 0.0f,      0.0f, 0.0f, 0 },
+            { logical_w, logical_h, 0.0f, 0.0f, 0 },
+            { 0.0f,      logical_h, 0.0f, 0.0f, 0 },
+        };
+        glEnable(GL_BLEND);
+        glBlendColor(0.0f, 0.0f, 0.0f, op);
+        glBlendFunc(GL_ZERO, GL_CONSTANT_ALPHA);
+        glUseProgram(g_gl.program);
+        glUniform4f(g_gl.loc_screen, 1.0f / logical_w, 1.0f / logical_h, 0.0f, 0.0f);
+        glUniform4f(g_gl.loc_fs_mode, 0.0f, 1.0f, 0.0f, 0.0f);
+        glUniform1i(g_gl.loc_tex, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_gl.atlas_tex);
+        glBindVertexArray(g_gl.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, g_gl.vbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(fade_quad), fade_quad, GL_STREAM_DRAW);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+
     glBindVertexArray(0);
 }

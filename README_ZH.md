@@ -16,8 +16,8 @@
   - 20 字节紧凑顶点（`pos + uv + UBYTE4N`）、`16,000` Quad 容量与 `256` 批次上限，利用图集预留 `2×2` 白块实现无分支片元着色器
   - 内置主题感知的 R8 字形伽马对比度校正（深/浅主题均清晰锐利）、嵌套 Scissor 裁剪栈与 `(view, sampler, R8/RGBA8)` 按需切批
 - **统一窗口抽象与 Linux 原生 Wayland 后端**（`src/platform/window.zig`、`src/platform/wayland/`）
-  - 核心库与示例仅依赖 `ziui.window` + `sokol_gfx`（macOS / Windows 走 `sokol_app` 适配器；Linux 走自研原生 Wayland + EGL OpenGL 3.3 Core 后端，零 X11 依赖）
-  - Linux Wayland 协议栈：`xdg-shell`、`zxdg_decoration_manager_v1` 服务端标题栏 + 极简 32px CSD 回退（`windowTitleBar` + 8 方向边缘缩放，兼容 GNOME）、`wp_fractional_scale_v1` + `wp_viewporter` 分数缩放、`wp_cursor_shape_v1`、`wl_data_device_manager` 非阻塞剪贴板、`zwp_text_input_v3` 中文 IME、按键连发定时器、按需 `poll()` + `wl_surface.frame` 帧节流（`eglSwapInterval(0)`），以及单 `EGLContext` 多表面 GLES3/EGL 宿主（`ziui.wayland_multi.MultiSurfaceHost` + `SharedUiResources`/`SurfaceContext` + `pollWithFds`）
+  - 核心库与示例仅依赖 `ziui.window` + `sokol_gfx`（macOS / Windows 走 `sokol_app` 适配器；Linux 走自研原生 Wayland + EGL OpenGL 3.3 Core 后端，零 X11 依赖，并在弱 GPU/虚拟机环境下自动回退 `LIBGL_ALWAYS_SOFTWARE=1` 软件渲染）
+  - Linux Wayland 协议栈：`xdg-shell`、`zxdg_decoration_manager_v1` 服务端标题栏 + 极简 32px CSD 回退（`windowTitleBar` + 8 方向边缘缩放，兼容 GNOME）、`wp_fractional_scale_v1` + `wp_viewporter` 分数缩放、`wp_cursor_shape_v1`、`wl_data_device_manager` 非阻塞剪贴板、`zwp_text_input_v3` 中文 IME、按键连发定时器、按需 `poll()` + `wl_surface.frame` 帧节流（`eglSwapInterval(0)`），以及单 `EGLContext` 多表面 GLES3/EGL 宿主（`ziui.wayland_multi.MultiSurfaceHost` + `SharedUiResources`/`SurfaceContext` + `pollWithFds`、多表面 IME、`wl_shm` 位图表面与 `renderSurfaceWithOpacity`）
 - **共享 `R8` 多字号字体图集、多语言与原生 IME**（`src/font_atlas.zig`、`src/font_backend/`、`src/platform/`）
   - Title / Body / Caption 3 档字号共用单张 `1024×1024` `R8` 纹理，通过 `copy_dst` + 脏行带增量上传，支持运行期跨屏 DPI 自动重建、整数物理像素基线对齐与满图集重置
   - 多语言支持：`##stable_id` 稳定节点 key 解耦、`ctx.setLocale()` 语言感知 CJK 异体字回退（macOS `CoreText` + Linux `Fontconfig` `FC_LANG` / `.ttc` `FC_INDEX`）与零分配 `UiStrings` 内置文案覆盖

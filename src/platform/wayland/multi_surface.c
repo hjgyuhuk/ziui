@@ -91,6 +91,7 @@ typedef struct {
     struct wl_egl_window *egl_window;
     EGLSurface egl_surface;
     struct wl_buffer *shm_buffer;
+    bool shm_buffer_released;
 } ZiuiMsSurface;
 
 static struct {
@@ -104,10 +105,32 @@ static struct {
     struct wp_viewporter *viewporter;
     struct wp_fractional_scale_manager_v1 *frac_scale_mgr;
     struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
+    struct zwp_text_input_manager_v3 *text_input_mgr;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
     struct wp_cursor_shape_device_v1 *cursor_shape_dev;
+    struct zwp_text_input_v3 *text_input;
+
+    /* Native IME (zwp_text_input_v3) state shared across surfaces */
+    int32_t ime_surface_id;
+    int32_t ime_req_surface_id;
+    bool ime_enabled;
+    bool ime_rect_valid;
+    int32_t ime_rect_x;
+    int32_t ime_rect_y;
+    int32_t ime_rect_w;
+    int32_t ime_rect_h;
+    char ime_pending_preedit[256];
+    size_t ime_pending_preedit_len;
+    bool ime_pending_has_preedit;
+    char ime_pending_commit[256];
+    size_t ime_pending_commit_len;
+    bool ime_pending_has_commit;
+    char ime_ready_preedit[256];
+    size_t ime_ready_preedit_len;
+    char ime_ready_commit[256];
+    size_t ime_ready_commit_len;
 
     struct xkb_context *xkb_ctx;
     struct xkb_keymap *xkb_keymap;
@@ -492,6 +515,11 @@ static void on_kb_modifiers(void *data, struct wl_keyboard *kb, uint32_t serial,
     if (xkb_state_mod_name_is_active(g_ms.xkb_state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 1 << 1;
     if (xkb_state_mod_name_is_active(g_ms.xkb_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 1 << 2;
     if (xkb_state_mod_name_is_active(g_ms.xkb_state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 1 << 3;
+    if (m != g_ms.mods && g_ms.keyboard_surface_id >= 0 && g_ms.keyboard_surface_id < ZIUI_MS_MAX_SURFACES) {
+        if (g_ms.surfaces[g_ms.keyboard_surface_id].in_use) {
+            g_ms.surfaces[g_ms.keyboard_surface_id].needs_redraw = true;
+        }
+    }
     g_ms.mods = m;
 }
 
@@ -505,6 +533,147 @@ static const struct wl_keyboard_listener k_keyboard_listener = {
     .modifiers = on_kb_modifiers,
     .repeat_info = on_kb_repeat_info,
 };
+
+/* ---- Native IME (zwp_text_input_v3) ---- */
+
+static size_t ms_clamp_utf8_len(const char *s, size_t len, size_t max_bytes) {
+    if (len <= max_bytes) return len;
+    size_t n = max_bytes;
+    while (n > 0 && (((uint8_t)s[n]) & 0xC0) == 0x80) n--;
+    return n;
+}
+
+static void ms_ime_commit_state(bool send_enable, bool send_disable, bool send_rect) {
+    if (!g_ms.text_input) return;
+    if (send_enable) zwp_text_input_v3_enable(g_ms.text_input);
+    if (send_disable) zwp_text_input_v3_disable(g_ms.text_input);
+    if (send_rect && g_ms.ime_rect_valid) {
+        zwp_text_input_v3_set_cursor_rectangle(
+            g_ms.text_input, g_ms.ime_rect_x, g_ms.ime_rect_y, g_ms.ime_rect_w, g_ms.ime_rect_h
+        );
+    }
+    zwp_text_input_v3_commit(g_ms.text_input);
+}
+
+static void on_text_input_enter(void *data, struct zwp_text_input_v3 *ti, struct wl_surface *surface) {
+    (void)data;
+    (void)ti;
+    ZiuiMsSurface *s = find_surface_by_wl(surface);
+    g_ms.ime_surface_id = s ? s->id : -1;
+    if (s && g_ms.ime_req_surface_id == s->id && !g_ms.ime_enabled) {
+        g_ms.ime_enabled = true;
+        ms_ime_commit_state(true, false, true);
+    }
+}
+
+static void ms_ime_clear_buffers(void) {
+    g_ms.ime_pending_preedit_len = 0;
+    g_ms.ime_pending_has_preedit = false;
+    g_ms.ime_pending_commit_len = 0;
+    g_ms.ime_pending_has_commit = false;
+    g_ms.ime_ready_preedit_len = 0;
+    g_ms.ime_ready_commit_len = 0;
+}
+
+static void on_text_input_leave(void *data, struct zwp_text_input_v3 *ti, struct wl_surface *surface) {
+    (void)data;
+    (void)ti;
+    ZiuiMsSurface *s = find_surface_by_wl(surface);
+    if (s && g_ms.ime_surface_id == s->id) {
+        s->needs_redraw = true;
+    } else if (g_ms.ime_surface_id >= 0 && g_ms.ime_surface_id < ZIUI_MS_MAX_SURFACES && g_ms.surfaces[g_ms.ime_surface_id].in_use) {
+        g_ms.surfaces[g_ms.ime_surface_id].needs_redraw = true;
+    }
+    g_ms.ime_surface_id = -1;
+    ms_ime_clear_buffers();
+    if (g_ms.ime_enabled) {
+        g_ms.ime_enabled = false;
+        ms_ime_commit_state(false, true, false);
+    }
+}
+
+static void on_text_input_preedit_string(void *data, struct zwp_text_input_v3 *ti,
+                                         const char *text, int32_t cursor_begin, int32_t cursor_end) {
+    (void)data;
+    (void)ti;
+    (void)cursor_begin;
+    (void)cursor_end;
+    g_ms.ime_pending_has_preedit = true;
+    if (!text || text[0] == '\0') {
+        g_ms.ime_pending_preedit_len = 0;
+        return;
+    }
+    size_t n = ms_clamp_utf8_len(text, strlen(text), sizeof(g_ms.ime_pending_preedit));
+    memcpy(g_ms.ime_pending_preedit, text, n);
+    g_ms.ime_pending_preedit_len = n;
+}
+
+static void on_text_input_commit_string(void *data, struct zwp_text_input_v3 *ti, const char *text) {
+    (void)data;
+    (void)ti;
+    g_ms.ime_pending_has_commit = true;
+    if (!text || text[0] == '\0') {
+        g_ms.ime_pending_commit_len = 0;
+        return;
+    }
+    size_t n = ms_clamp_utf8_len(text, strlen(text), sizeof(g_ms.ime_pending_commit));
+    memcpy(g_ms.ime_pending_commit, text, n);
+    g_ms.ime_pending_commit_len = n;
+}
+
+static void on_text_input_delete_surrounding_text(void *data, struct zwp_text_input_v3 *ti,
+                                                  uint32_t before_length, uint32_t after_length) {
+    (void)data; (void)ti; (void)before_length; (void)after_length;
+}
+
+static void on_text_input_done(void *data, struct zwp_text_input_v3 *ti, uint32_t serial) {
+    (void)data;
+    (void)ti;
+    (void)serial;
+
+    if (g_ms.ime_pending_has_commit && g_ms.ime_pending_commit_len > 0) {
+        size_t avail = sizeof(g_ms.ime_ready_commit) - g_ms.ime_ready_commit_len;
+        size_t n = ms_clamp_utf8_len(g_ms.ime_pending_commit, g_ms.ime_pending_commit_len, avail);
+        if (n > 0) {
+            memcpy(g_ms.ime_ready_commit + g_ms.ime_ready_commit_len, g_ms.ime_pending_commit, n);
+            g_ms.ime_ready_commit_len += n;
+        }
+    }
+
+    if (g_ms.ime_pending_has_preedit) {
+        memcpy(g_ms.ime_ready_preedit, g_ms.ime_pending_preedit, g_ms.ime_pending_preedit_len);
+        g_ms.ime_ready_preedit_len = g_ms.ime_pending_preedit_len;
+    } else {
+        g_ms.ime_ready_preedit_len = 0;
+    }
+
+    g_ms.ime_pending_has_preedit = false;
+    g_ms.ime_pending_preedit_len = 0;
+    g_ms.ime_pending_has_commit = false;
+    g_ms.ime_pending_commit_len = 0;
+
+    if (g_ms.ime_surface_id >= 0 && g_ms.ime_surface_id < ZIUI_MS_MAX_SURFACES && g_ms.surfaces[g_ms.ime_surface_id].in_use) {
+        g_ms.surfaces[g_ms.ime_surface_id].needs_redraw = true;
+    }
+}
+
+static const struct zwp_text_input_v3_listener k_text_input_listener = {
+    .enter = on_text_input_enter,
+    .leave = on_text_input_leave,
+    .preedit_string = on_text_input_preedit_string,
+    .commit_string = on_text_input_commit_string,
+    .delete_surrounding_text = on_text_input_delete_surrounding_text,
+    .done = on_text_input_done,
+};
+
+static void ensure_text_input_bound(void) {
+    if (g_ms.text_input_mgr && g_ms.seat && !g_ms.text_input) {
+        g_ms.text_input = zwp_text_input_manager_v3_get_text_input(g_ms.text_input_mgr, g_ms.seat);
+        if (g_ms.text_input) {
+            zwp_text_input_v3_add_listener(g_ms.text_input, &k_text_input_listener, NULL);
+        }
+    }
+}
 
 /* ---- Seat & Registry ---- */
 
@@ -563,9 +732,13 @@ static void on_registry_global(void *data, struct wl_registry *reg, uint32_t nam
         if (g_ms.pointer && !g_ms.cursor_shape_dev) {
             g_ms.cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(g_ms.cursor_shape_mgr, g_ms.pointer);
         }
+    } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0) {
+        g_ms.text_input_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
+        ensure_text_input_bound();
     } else if (strcmp(iface, wl_seat_interface.name) == 0) {
         g_ms.seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5);
         wl_seat_add_listener(g_ms.seat, &k_seat_listener, NULL);
+        ensure_text_input_bound();
     }
 }
 
@@ -585,6 +758,8 @@ bool ziui_ms_init(void) {
     memset(&g_ms, 0, sizeof(g_ms));
     g_ms.pointer_surface_id = -1;
     g_ms.keyboard_surface_id = -1;
+    g_ms.ime_surface_id = -1;
+    g_ms.ime_req_surface_id = -1;
 
     g_ms.display = wl_display_connect(NULL);
     if (!g_ms.display) return false;
@@ -648,6 +823,15 @@ void ziui_ms_destroy_surface(int32_t id) {
         g_ms.last_cursor_shape = 0;
     }
     if (g_ms.keyboard_surface_id == id) g_ms.keyboard_surface_id = -1;
+    if (g_ms.ime_surface_id == id || g_ms.ime_req_surface_id == id) {
+        if (g_ms.ime_surface_id == id) g_ms.ime_surface_id = -1;
+        if (g_ms.ime_req_surface_id == id) g_ms.ime_req_surface_id = -1;
+        ms_ime_clear_buffers();
+        if (g_ms.ime_enabled) {
+            g_ms.ime_enabled = false;
+            ms_ime_commit_state(false, true, false);
+        }
+    }
 
     if (s->frame_cb) wl_callback_destroy(s->frame_cb);
     if (s->egl_surface != EGL_NO_SURFACE) {
@@ -680,10 +864,12 @@ void ziui_ms_shutdown(void) {
         if (g_ms.egl_context != EGL_NO_CONTEXT) eglDestroyContext(g_ms.egl_display, g_ms.egl_context);
         eglTerminate(g_ms.egl_display);
     }
+    if (g_ms.text_input) zwp_text_input_v3_destroy(g_ms.text_input);
     if (g_ms.cursor_shape_dev) wp_cursor_shape_device_v1_destroy(g_ms.cursor_shape_dev);
     if (g_ms.pointer) wl_pointer_destroy(g_ms.pointer);
     if (g_ms.keyboard) wl_keyboard_destroy(g_ms.keyboard);
     if (g_ms.seat) wl_seat_destroy(g_ms.seat);
+    if (g_ms.text_input_mgr) zwp_text_input_manager_v3_destroy(g_ms.text_input_mgr);
     if (g_ms.cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(g_ms.cursor_shape_mgr);
     if (g_ms.frac_scale_mgr) wp_fractional_scale_manager_v1_destroy(g_ms.frac_scale_mgr);
     if (g_ms.viewporter) wp_viewporter_destroy(g_ms.viewporter);
@@ -820,6 +1006,166 @@ int32_t ziui_ms_create_shell_surface(int32_t width, int32_t height, bool transpa
     return id;
 }
 
+static uint32_t g_shm_seq = 0;
+
+static void on_shm_buffer_release(void *data, struct wl_buffer *buf) {
+    (void)data;
+    for (int i = 0; i < ZIUI_MS_MAX_SURFACES; ++i) {
+        if (g_ms.surfaces[i].in_use && g_ms.surfaces[i].shm_buffer == buf) {
+            g_ms.surfaces[i].shm_buffer_released = true;
+            return;
+        }
+    }
+    wl_buffer_destroy(buf);
+}
+
+static const struct wl_buffer_listener k_shm_buffer_listener = {
+    .release = on_shm_buffer_release,
+};
+
+static struct wl_buffer *create_shm_buffer_from_bytes(int32_t w, int32_t h, uint32_t format, const void *pixels, size_t byte_len) {
+    if (!g_ms.shm || w <= 0 || h <= 0 || !pixels || byte_len == 0) return NULL;
+    char name_buf[64];
+    snprintf(name_buf, sizeof(name_buf), "/ziui-shm-%d-%u", (int)getpid(), ++g_shm_seq);
+    int fd = shm_open(name_buf, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return NULL;
+    shm_unlink(name_buf);
+    if (ftruncate(fd, (off_t)byte_len) != 0) {
+        close(fd);
+        return NULL;
+    }
+    void *mapped = mmap(NULL, byte_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapped == MAP_FAILED) {
+        close(fd);
+        return NULL;
+    }
+    memcpy(mapped, pixels, byte_len);
+    munmap(mapped, byte_len);
+
+    struct wl_shm_pool *pool = wl_shm_create_pool(g_ms.shm, fd, (int32_t)byte_len);
+    close(fd);
+    if (!pool) return NULL;
+    struct wl_buffer *buf = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, format);
+    wl_shm_pool_destroy(pool);
+    if (buf) {
+        wl_buffer_add_listener(buf, &k_shm_buffer_listener, NULL);
+    }
+    return buf;
+}
+
+static void replace_shm_buffer(ZiuiMsSurface *s, struct wl_buffer *new_buf) {
+    if (s->shm_buffer) {
+        if (s->shm_buffer_released) {
+            wl_buffer_destroy(s->shm_buffer);
+        }
+        /* Otherwise on_shm_buffer_release will destroy it once the compositor releases it */
+    }
+    s->shm_buffer = new_buf;
+    s->shm_buffer_released = false;
+}
+
+/* Creates a click-through, opaque wl_shm-backed surface (no EGL context) for static wallpapers. */
+int32_t ziui_ms_create_shm_surface(int32_t logical_w, int32_t logical_h) {
+    if (!g_ms.initialized || !g_ms.shm || !g_ms.viewporter) return -1;
+    int32_t id = -1;
+    for (int i = 0; i < ZIUI_MS_MAX_SURFACES; ++i) {
+        if (!g_ms.surfaces[i].in_use) { id = i; break; }
+    }
+    if (id < 0) return -1;
+
+    ZiuiMsSurface *s = &g_ms.surfaces[id];
+    memset(s, 0, sizeof(*s));
+    s->in_use = true;
+    s->id = id;
+    s->transparent = false;
+    s->configured = true;
+    s->logical_w = logical_w > 0 ? logical_w : 1280;
+    s->logical_h = logical_h > 0 ? logical_h : 720;
+    s->scale_120 = 120;
+    s->dpi_scale = 1.0f;
+    s->fb_w = s->logical_w;
+    s->fb_h = s->logical_h;
+
+    s->wl_surface = wl_compositor_create_surface(g_ms.compositor);
+    if (!s->wl_surface) { ziui_ms_destroy_surface(id); return -1; }
+
+    /* Empty input region so pointer events pass through to windows/desktop */
+    struct wl_region *empty = wl_compositor_create_region(g_ms.compositor);
+    if (empty) {
+        wl_surface_set_input_region(s->wl_surface, empty);
+        wl_region_destroy(empty);
+    }
+    s->viewport = wp_viewporter_get_viewport(g_ms.viewporter, s->wl_surface);
+    if (s->viewport) {
+        wp_viewport_set_destination(s->viewport, s->logical_w, s->logical_h);
+    }
+    if (g_ms.frac_scale_mgr) {
+        s->fractional_scale = wp_fractional_scale_manager_v1_get_fractional_scale(g_ms.frac_scale_mgr, s->wl_surface);
+        wp_fractional_scale_v1_add_listener(s->fractional_scale, &k_frac_scale_listener, s);
+    }
+    return id;
+}
+
+bool ziui_ms_commit_shm_solid(int32_t id, int32_t logical_w, int32_t logical_h, uint32_t xrgb8888) {
+    if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return false;
+    ZiuiMsSurface *s = &g_ms.surfaces[id];
+    if (!s->in_use || !s->wl_surface) return false;
+    if (logical_w < 1) logical_w = 1;
+    if (logical_h < 1) logical_h = 1;
+
+    uint32_t px = xrgb8888 | 0xFF000000u;
+    struct wl_buffer *buf = create_shm_buffer_from_bytes(1, 1, WL_SHM_FORMAT_XRGB8888, &px, 4);
+    if (!buf) return false;
+
+    replace_shm_buffer(s, buf);
+    s->logical_w = logical_w;
+    s->logical_h = logical_h;
+    if (s->viewport) {
+        wp_viewport_set_destination(s->viewport, logical_w, logical_h);
+    }
+    struct wl_region *opaque = wl_compositor_create_region(g_ms.compositor);
+    if (opaque) {
+        wl_region_add(opaque, 0, 0, logical_w, logical_h);
+        wl_surface_set_opaque_region(s->wl_surface, opaque);
+        wl_region_destroy(opaque);
+    }
+    wl_surface_attach(s->wl_surface, buf, 0, 0);
+    wl_surface_damage_buffer(s->wl_surface, 0, 0, 1, 1);
+    wl_surface_commit(s->wl_surface);
+    s->needs_redraw = false;
+    return true;
+}
+
+bool ziui_ms_commit_shm_xrgb(int32_t id, int32_t logical_w, int32_t logical_h, int32_t buf_w, int32_t buf_h, const uint8_t *xrgb_pixels) {
+    if (id < 0 || id >= ZIUI_MS_MAX_SURFACES || !xrgb_pixels || buf_w <= 0 || buf_h <= 0) return false;
+    ZiuiMsSurface *s = &g_ms.surfaces[id];
+    if (!s->in_use || !s->wl_surface) return false;
+    if (logical_w < 1) logical_w = 1;
+    if (logical_h < 1) logical_h = 1;
+
+    size_t byte_len = (size_t)buf_w * (size_t)buf_h * 4;
+    struct wl_buffer *buf = create_shm_buffer_from_bytes(buf_w, buf_h, WL_SHM_FORMAT_XRGB8888, xrgb_pixels, byte_len);
+    if (!buf) return false;
+
+    replace_shm_buffer(s, buf);
+    s->logical_w = logical_w;
+    s->logical_h = logical_h;
+    if (s->viewport) {
+        wp_viewport_set_destination(s->viewport, logical_w, logical_h);
+    }
+    struct wl_region *opaque = wl_compositor_create_region(g_ms.compositor);
+    if (opaque) {
+        wl_region_add(opaque, 0, 0, logical_w, logical_h);
+        wl_surface_set_opaque_region(s->wl_surface, opaque);
+        wl_region_destroy(opaque);
+    }
+    wl_surface_attach(s->wl_surface, buf, 0, 0);
+    wl_surface_damage_buffer(s->wl_surface, 0, 0, buf_w, buf_h);
+    wl_surface_commit(s->wl_surface);
+    s->needs_redraw = false;
+    return true;
+}
+
 /* Creates a 4-byte 1x1 transparent wl_shm surface stretched via wp_viewporter for click-outside dismissal. */
 int32_t ziui_ms_create_backdrop_surface(int32_t logical_w, int32_t logical_h) {
     if (!g_ms.initialized || !g_ms.shm || !g_ms.viewporter) return -1;
@@ -950,7 +1296,9 @@ bool ziui_ms_can_draw(int32_t id) {
 
 bool ziui_ms_needs_redraw(int32_t id) {
     if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return false;
-    return g_ms.surfaces[id].in_use && g_ms.surfaces[id].needs_redraw;
+    return g_ms.surfaces[id].in_use &&
+           (g_ms.surfaces[id].needs_redraw ||
+            (g_ms.ime_surface_id == id && g_ms.ime_ready_commit_len > 0));
 }
 
 void ziui_ms_request_redraw(int32_t id) {
@@ -1077,4 +1425,87 @@ double ziui_ms_monotonic_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+void ziui_ms_ime_set_active(int32_t surface_id, bool active, float caret_x, float caret_y, float caret_h) {
+    if (!g_ms.initialized || !g_ms.text_input) return;
+    if (active && surface_id >= 0 && surface_id < ZIUI_MS_MAX_SURFACES && g_ms.surfaces[surface_id].in_use) {
+        int32_t rx = (int32_t)lroundf(caret_x);
+        int32_t ry = (int32_t)lroundf(caret_y);
+        int32_t rw = 2;
+        int32_t rh = (int32_t)lroundf(caret_h > 1.0f ? caret_h : 18.0f);
+        if (rx < 0) rx = 0;
+        if (ry < 0) ry = 0;
+
+        bool rect_changed = (!g_ms.ime_rect_valid ||
+                             g_ms.ime_rect_x != rx || g_ms.ime_rect_y != ry ||
+                             g_ms.ime_rect_w != rw || g_ms.ime_rect_h != rh);
+        g_ms.ime_rect_x = rx;
+        g_ms.ime_rect_y = ry;
+        g_ms.ime_rect_w = rw;
+        g_ms.ime_rect_h = rh;
+        g_ms.ime_rect_valid = true;
+        g_ms.ime_req_surface_id = surface_id;
+
+        if (g_ms.ime_surface_id == surface_id) {
+            if (!g_ms.ime_enabled) {
+                g_ms.ime_enabled = true;
+                ms_ime_commit_state(true, false, true);
+            } else if (rect_changed) {
+                ms_ime_commit_state(false, false, true);
+            }
+        }
+    } else if (surface_id < 0 || g_ms.ime_req_surface_id == surface_id) {
+        g_ms.ime_req_surface_id = -1;
+        ms_ime_clear_buffers();
+        if (g_ms.ime_enabled) {
+            g_ms.ime_enabled = false;
+            ms_ime_commit_state(false, true, false);
+        }
+    }
+}
+
+void ziui_ms_ime_poll(
+    int32_t surface_id,
+    uint8_t *out_commit,
+    size_t commit_cap,
+    size_t *out_commit_len,
+    uint8_t *out_preedit,
+    size_t preedit_cap,
+    size_t *out_preedit_len
+) {
+    if (out_commit_len) *out_commit_len = 0;
+    if (out_preedit_len) *out_preedit_len = 0;
+    if (!g_ms.initialized || surface_id < 0 || g_ms.ime_surface_id != surface_id) return;
+
+    if (g_ms.ime_ready_commit_len > 0 && out_commit && commit_cap > 0) {
+        size_t n = ms_clamp_utf8_len(g_ms.ime_ready_commit, g_ms.ime_ready_commit_len, commit_cap);
+        if (n > 0) {
+            memcpy(out_commit, g_ms.ime_ready_commit, n);
+            if (out_commit_len) *out_commit_len = n;
+            size_t rem = g_ms.ime_ready_commit_len - n;
+            if (rem > 0) {
+                memmove(g_ms.ime_ready_commit, g_ms.ime_ready_commit + n, rem);
+            }
+            g_ms.ime_ready_commit_len = rem;
+        } else {
+            g_ms.ime_ready_commit_len = 0;
+        }
+    }
+
+    if (g_ms.ime_ready_preedit_len > 0 && out_preedit && preedit_cap > 0) {
+        size_t n = ms_clamp_utf8_len(g_ms.ime_ready_preedit, g_ms.ime_ready_preedit_len, preedit_cap);
+        if (n > 0) {
+            memcpy(out_preedit, g_ms.ime_ready_preedit, n);
+            if (out_preedit_len) *out_preedit_len = n;
+        }
+    }
+}
+
+uint8_t ziui_ms_current_modifiers(void) {
+    return g_ms.mods;
+}
+
+int32_t ziui_ms_keyboard_surface_id(void) {
+    return g_ms.keyboard_surface_id;
 }

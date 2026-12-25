@@ -1489,19 +1489,20 @@ static bool choose_egl_config(EGLDisplay dpy, bool depth_enabled, int32_t sample
     return false;
 }
 
-static bool init_egl(ZiuiWlState *st) {
+static bool init_egl_once(ZiuiWlState *st, bool quiet) {
     st->egl_display = eglGetDisplay((EGLNativeDisplayType)st->display);
     if (st->egl_display == EGL_NO_DISPLAY) {
-        fprintf(stderr, "ziui(wayland): eglGetDisplay failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglGetDisplay failed\n");
         return false;
     }
     EGLint major = 0, minor = 0;
     if (!eglInitialize(st->egl_display, &major, &minor)) {
-        fprintf(stderr, "ziui(wayland): eglInitialize failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglInitialize failed\n");
+        st->egl_display = EGL_NO_DISPLAY;
         return false;
     }
     if (!eglBindAPI(EGL_OPENGL_API)) {
-        fprintf(stderr, "ziui(wayland): eglBindAPI(EGL_OPENGL_API) failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglBindAPI(EGL_OPENGL_API) failed\n");
         return false;
     }
 
@@ -1527,7 +1528,7 @@ static bool init_egl(ZiuiWlState *st) {
         );
     }
     if (!ok) {
-        fprintf(stderr, "ziui(wayland): eglChooseConfig failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglChooseConfig failed\n");
         return false;
     }
 
@@ -1539,13 +1540,13 @@ static bool init_egl(ZiuiWlState *st) {
     };
     st->egl_context = eglCreateContext(st->egl_display, st->egl_config, EGL_NO_CONTEXT, ctx_attribs);
     if (st->egl_context == EGL_NO_CONTEXT) {
-        fprintf(stderr, "ziui(wayland): eglCreateContext (OpenGL 3.3 Core) failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglCreateContext (OpenGL 3.3 Core) failed\n");
         return false;
     }
 
     st->egl_window = wl_egl_window_create(st->surface, st->fb_w, st->fb_h);
     if (!st->egl_window) {
-        fprintf(stderr, "ziui(wayland): wl_egl_window_create failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): wl_egl_window_create failed\n");
         return false;
     }
 
@@ -1553,18 +1554,51 @@ static bool init_egl(ZiuiWlState *st) {
         st->egl_display, st->egl_config, (EGLNativeWindowType)st->egl_window, NULL
     );
     if (st->egl_surface == EGL_NO_SURFACE) {
-        fprintf(stderr, "ziui(wayland): eglCreateWindowSurface failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglCreateWindowSurface failed\n");
         return false;
     }
 
     if (!eglMakeCurrent(st->egl_display, st->egl_surface, st->egl_surface, st->egl_context)) {
-        fprintf(stderr, "ziui(wayland): eglMakeCurrent failed\n");
+        if (!quiet) fprintf(stderr, "ziui(wayland): eglMakeCurrent failed\n");
         return false;
     }
 
     /* Non-blocking swap: pacing is handled via wl_surface.frame callback */
     eglSwapInterval(st->egl_display, 0);
     return true;
+}
+
+static void reset_egl_partial(ZiuiWlState *st) {
+    if (st->egl_display != EGL_NO_DISPLAY) {
+        eglMakeCurrent(st->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (st->egl_surface != EGL_NO_SURFACE) {
+            eglDestroySurface(st->egl_display, st->egl_surface);
+            st->egl_surface = EGL_NO_SURFACE;
+        }
+        if (st->egl_context != EGL_NO_CONTEXT) {
+            eglDestroyContext(st->egl_display, st->egl_context);
+            st->egl_context = EGL_NO_CONTEXT;
+        }
+        eglTerminate(st->egl_display);
+        st->egl_display = EGL_NO_DISPLAY;
+    }
+    if (st->egl_window) {
+        wl_egl_window_destroy(st->egl_window);
+        st->egl_window = NULL;
+    }
+}
+
+static bool init_egl(ZiuiWlState *st) {
+    const char *sw = getenv("LIBGL_ALWAYS_SOFTWARE");
+    bool already_sw = (sw && sw[0] == '1');
+    if (init_egl_once(st, !already_sw)) return true;
+    if (already_sw) return false;
+
+    /* Hardware/virtual GPU may lack Desktop OpenGL 3.3 Core (e.g. virgl exposing GL 3.0 + GLES 3.0).
+     * Retry once with Mesa llvmpipe software rendering before failing. */
+    reset_egl_partial(st);
+    setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
+    return init_egl_once(st, false);
 }
 
 /* ---------- Frame Callback & Rendering ---------- */
