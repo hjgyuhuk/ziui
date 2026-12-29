@@ -44,6 +44,7 @@ extern fn ziui_macos_ime_set_active(
     caret_y: f32,
     caret_h: f32,
 ) void;
+extern fn ziui_macos_ime_set_forward_ctrl(enabled: bool) void;
 
 extern fn ziui_macos_ime_poll(
     out_commit_utf8: [*]u8,
@@ -125,6 +126,15 @@ pub fn setImeActive(active: bool, caret_x: f32, caret_y: f32, caret_h: f32) void
         ziui_macos_ime_set_active(sokol.app.macosGetWindow(), active, caret_x, caret_y, caret_h);
     } else if (builtin.target.os.tag == .linux) {
         wayland_backend.setImeActive(active, caret_x, caret_y, caret_h);
+    }
+}
+
+/// Controls whether non-composing `Control+<key>` shortcuts are forwarded to the underlying
+/// window view on macOS (useful for embedded terminals). Disabled by default so standard
+/// Cocoa/Emacs text editing shortcuts keep working in normal text inputs.
+pub fn setImeForwardControlKeys(enabled: bool) void {
+    if (builtin.target.os.tag == .macos) {
+        ziui_macos_ime_set_forward_ctrl(enabled);
     }
 }
 

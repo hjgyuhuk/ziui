@@ -40,6 +40,7 @@ static size_t clamp_utf8_len(const char *utf8, size_t len, size_t max_len) {
     bool pending_cut;
     bool pending_shift;
     bool current_shift_down;
+    bool forward_ctrl_keys;
     float caret_x;
     float caret_y;
     float caret_h;
@@ -65,13 +66,31 @@ static size_t clamp_utf8_len(const char *utf8, size_t len, size_t max_len) {
 
     // _sapp_macos_view.performKeyEquivalent: returns NO without calling super,
     // so Command shortcuts fall through to firstResponder's keyDown:.
-    if ((mods & NSEventModifierFlagCommand) != 0 &&
-        (mods & (NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0) {
-        NSString *chars = [event.charactersIgnoringModifiers lowercaseString];
-        if ([chars isEqualToString:@"a"]) { self->pending_select_all = true; return; }
-        if ([chars isEqualToString:@"c"]) { self->pending_copy = true; return; }
-        if ([chars isEqualToString:@"v"]) { self->pending_paste = true; return; }
-        if ([chars isEqualToString:@"x"]) { self->pending_cut = true; return; }
+    if ((mods & NSEventModifierFlagCommand) != 0) {
+        if ((mods & (NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0) {
+            NSString *chars = [event.charactersIgnoringModifiers lowercaseString];
+            if ([chars isEqualToString:@"a"]) { self->pending_select_all = true; return; }
+            if ([chars isEqualToString:@"c"]) { self->pending_copy = true; return; }
+            if ([chars isEqualToString:@"v"]) { self->pending_paste = true; return; }
+            if ([chars isEqualToString:@"x"]) { self->pending_cut = true; return; }
+        }
+        // Forward other Command shortcuts (e.g. Cmd+`, Cmd+N, Cmd+Option+I) to sokol view.
+        if (self->marked_range.location == NSNotFound && [self superview]) {
+            [[self superview] keyDown:event];
+            return;
+        }
+    }
+
+    // Optionally forward Control+<key> combinations (e.g. Ctrl+C, Ctrl+D, Ctrl+L) to sokol view
+    // when not composing IME text so embedded terminals receive raw control keys without breaking
+    // standard Cocoa/Emacs Control editing shortcuts in normal text inputs.
+    if (self->forward_ctrl_keys &&
+        (mods & NSEventModifierFlagControl) != 0 &&
+        (mods & NSEventModifierFlagCommand) == 0 &&
+        self->marked_range.location == NSNotFound &&
+        [self superview]) {
+        [[self superview] keyDown:event];
+        return;
     }
 
     [self interpretKeyEvents:@[event]];
@@ -244,6 +263,7 @@ static size_t clamp_utf8_len(const char *utf8, size_t len, size_t max_len) {
 
 static ZiuiImeView *g_ime_view = nil;
 static __weak NSView *g_prev_content_view = nil;
+static bool g_ime_forward_ctrl = false;
 
 static ZiuiImeView *ensure_ime_view(NSWindow *win) {
     if (!win || !win.contentView) return nil;
@@ -252,6 +272,7 @@ static ZiuiImeView *ensure_ime_view(NSWindow *win) {
         g_ime_view->marked_range = NSMakeRange(NSNotFound, 0);
         g_ime_view->selected_range = NSMakeRange(0, 0);
         g_ime_view->caret_h = 18.0f;
+        g_ime_view->forward_ctrl_keys = g_ime_forward_ctrl;
     }
     if (g_ime_view.superview != win.contentView) {
         [g_ime_view removeFromSuperview];
@@ -259,6 +280,13 @@ static ZiuiImeView *ensure_ime_view(NSWindow *win) {
         g_prev_content_view = win.contentView;
     }
     return g_ime_view;
+}
+
+void ziui_macos_ime_set_forward_ctrl(bool enabled) {
+    g_ime_forward_ctrl = enabled;
+    if (g_ime_view) {
+        g_ime_view->forward_ctrl_keys = enabled;
+    }
 }
 
 void ziui_macos_ime_set_active(
