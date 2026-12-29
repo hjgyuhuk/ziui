@@ -4,6 +4,8 @@
 
 基于 Zig `0.17.1` 与 `sokol-zig` 构建的轻量级 GUI 库，采用 **即时模式 API + 持久缓存保留树** 架构（受 Ryan Fleury / RAD Debugger 启发）。
 
+<img width="1284" height="934" alt="image" src="https://github.com/user-attachments/assets/b1a103ad-8cde-4870-ae90-e3e88479bbb1" />
+
 ## 核心特性
 
 - **即时模式 API + 持久保留树**（`src/ui_tree.zig`）
