@@ -84,7 +84,7 @@ Exported directly from `ziui`:
 | `Rect` | `{ x: f32, y: f32, w: f32, h: f32 }` | Methods: `containsPoint(px, py)`, `inset(pad)`, `intersect(other)`, `isEmpty()` |
 | `Axis` | `enum { vertical, horizontal }` | Layout direction |
 | `SizeSpec` | `union(enum) { pixels: f32, grow: f32, fit }` | Fixed logical pixels, proportional flex weight, or intrinsic content-fit size |
-| `TextStyle` | `enum { title, body, caption }` | Maps to shared `15pt / 13pt / 11pt` atlas slots |
+| `TextStyle` | `enum { title, body, caption, mono }` | Maps to shared `15pt / 13pt / 11pt / 12.5pt (monospace)` atlas slots (`lineHeight()` returns `22 / 18 / 15 / 17`). |
 | `FontWeight` | `enum(u8) { regular, medium, semibold, bold }` | Cross-platform font weight (CoreText / FreeType2 + Fontconfig / DirectWrite stub) |
 | `Tone` | `enum { neutral, accent, success, warning, danger }` | Semantic status color |
 | `ThemeMode` | `enum { dark, light }` | Global theme preset selector |
@@ -145,7 +145,8 @@ pub const ContainerOpts = struct {
 
 | Method | Signature | Description |
 |---|---|---|
-| `setThemeMode` | `fn (*Context, mode: ThemeMode) void` | Switches `ctx.theme`, `ctx.theme_mode`, and R8 glyph gamma (`0.78` Light / `1.08` Dark). |
+| `setThemeMode` | `fn (*Context, mode: ThemeMode) void` | Switches `ctx.theme`, `ctx.theme_mode`, and R8 glyph gamma (`0.78` Light / `1.08` Dark), preserving any custom accent color. |
+| `setAccentColor` | `fn (*Context, rgb: u32) void` | Overrides theme `accent` / `accent_hover` / `text_on_accent` (`0x00RRGGBB`, or `0` to reset to the theme default); propagates to bound `SharedUiResources`. |
 | `toggleThemeMode` | `fn (*Context) ThemeMode` | Toggles between `.dark` and `.light` and returns the new mode. |
 | `setLocale` | `fn (*Context, locale: []const u8) void` | Sets BCP-47 font locale (e.g. `"en"`, `"zh-CN"`, `"zh-TW"`, `"ja"`), updates CoreText/Fontconfig language fallback, clears the glyph atlas, invalidates text caches, and triggers a redraw. |
 | `locale` | `fn (*const Context) []const u8` | Returns the active locale tag set via `setLocale()`. |
@@ -258,6 +259,7 @@ All interactive controls (except `contextMenu` which returns `?usize`) return `t
 | `ziui.lerp` | `fn (a: f32, b: f32, t: f32) f32` | Linear interpolation `a + (b - a) * t`. |
 | `ziui.setMaxDrawables` | `fn (count: i32) void` | On macOS, sets `CAMetalLayer.maximumDrawableCount` (valid `2..3`) to reduce swapchain memory. No-op on other platforms. |
 | `ziui.platform.isSystemDarkMode` | `fn () bool` | Returns `true` when OS dark mode is active on macOS (`true` fallback elsewhere). |
+| `ziui.platform.setImeForwardControlKeys` | `fn (enable: bool) void` | On macOS, opts into forwarding `Control+<key>` shortcuts out of the native IME subview (default `false` so Cocoa text-editing shortcuts like `Ctrl+A/E/B/F/D/H` remain intact; unhandled `Command+<key>` shortcuts are always forwarded when not composing). No-op on other platforms. |
 | `ziui.openFileDialog` | `fn (out_buf: []u8, opts: FileDialogOpts) ?[]const u8` | Opens a native file open dialog (macOS `NSOpenPanel`, Linux `xdg-desktop-portal`, Windows stub returning `null`). Call outside `beginFrame()..endFrame()` (e.g. after `sg.commit()`) and guard `frame()`/`event()` with `ziui.isFileDialogOpen()`. |
 | `ziui.saveFileDialog` | `fn (out_buf: []u8, opts: FileDialogOpts) ?[]const u8` | Opens a native file save dialog (macOS `NSSavePanel`, Linux `xdg-desktop-portal`, Windows stub returning `null`). Call outside `beginFrame()..endFrame()` and guard `frame()`/`event()` with `ziui.isFileDialogOpen()`. |
 | `ziui.isFileDialogOpen` | `fn () bool` | Returns `true` while a native modal file dialog is active; return early from `frame()`/`event()` callbacks to prevent macOS `runModal` re-entrancy into `sokol_gfx`. |
@@ -290,13 +292,14 @@ For multi-window or multi-surface apps (see `examples/multi_surface.zig`):
 | `shutdown` | `fn (*SharedUiResources) void` | Releases shared atlas and renderer resources. |
 | `prepareFrame` | `fn (*SharedUiResources, dpi_scale: f32, allow_dpi_shrink: bool) void` | Updates DPI scale and resets font atlas if needed before rendering surfaces. |
 | `setThemeMode` / `toggleThemeMode` | `fn (*SharedUiResources, mode: ThemeMode) void` / `fn (*SharedUiResources) ThemeMode` | Updates shared theme and R8 glyph gamma across all bound surfaces. |
+| `setAccentColor` | `fn (*SharedUiResources, rgb: u32) void` | Applies a custom accent RGB (`0x00RRGGBB`, or `0` for default) to the shared theme. |
 | `setLocale` / `locale` | `fn (*SharedUiResources, locale_tag: []const u8) bool` / `fn (*const SharedUiResources) []const u8` | Sets shared BCP-47 font locale and invalidates the shared glyph atlas. |
 
 ### `ziui.wayland_multi.MultiSurfaceHost` (Linux)
 
-Shared-`EGLContext` Wayland multi-surface GLES3 host (`src/platform/wayland_multi.zig`, no-op/error stubs on non-Linux targets):
+Wayland multi-surface 2D host (`src/platform/wayland_multi.zig`, no-op/error stubs on non-Linux targets), backed by native **Vulkan 2D** (`-Dvulkan=true`, default) or shared-`EGLContext` **GLES3/EGL** (`-Dvulkan=false`):
 
-- **Lifecycle & Surfaces**: `init()`, `deinit()`, `createWindow(title, w, h, transparent)`, `createShellSurface(w, h, transparent)`, `createBackdropSurface(w, h)`, `commitBackdropSurface(id)`, `createShmSurface(w, h)`, `commitShmSolid(id, w, h, xrgb8888)`, `commitShmXrgb(id, w, h, buf_w, buf_h, xrgb_pixels)`, `resizeSurface(id, w, h)`, `destroySurface(id)`, `setInputRegion(id, ?Rect)`, `setCursorShape(shape)`.
+- **Lifecycle & Surfaces**: `init()`, `deinit()`, `createWindow(title, w, h, transparent)`, `createShellSurface(w, h, transparent)`, `createBackdropSurface(w, h)`, `commitBackdropSurface(id)`, `createShmSurface(w, h)`, `commitShmSolid(id, w, h, xrgb8888)`, `commitShmXrgb(id, w, h, buf_w, buf_h, xrgb_pixels)`, `setShmViewport(id, logical_w, logical_h)`, `resizeSurface(id, w, h)`, `destroySurface(id)`, `setInputRegion(id, ?Rect)`, `setCursorShape(shape)`.
 - **Event Loop, Input & Rendering**: `poll(timeout_ms)`, `pollWithFd(timeout_ms, extra_fd, out_ready)`, `pollWithFds(timeout_ms, extra_fds, out_ready)`, `nextEvent()`, `canDraw(id)`, `needsRedraw(id)`, `requestRedraw(id)`, `surfaceSize(id)`, `currentModifiers()`, `keyboardSurfaceId()`, `pollSurfaceIme(id, ctx)`, `syncSurfaceIme(id, ctx)`, `renderSurface(id, ctx, clear_color)`, `renderSurfaceWithOpacity(id, ctx, clear_color, opacity)`, `monotonicSeconds()`.
 
 ### `Renderer2D` SDF & Texture Primitives
