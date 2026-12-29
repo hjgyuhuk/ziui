@@ -1,6 +1,7 @@
 const backend = @import("backend.zig");
 
 pub const backend_name: []const u8 = "FreeType2";
+pub const has_kerning: bool = true;
 
 extern fn ziui_freetype_query_metrics(
     font_size_px: f32,
@@ -8,6 +9,14 @@ extern fn ziui_freetype_query_metrics(
     is_mono: bool,
     out_metrics: *backend.Metrics,
 ) bool;
+
+extern fn ziui_freetype_query_kerning(
+    font_size_px: f32,
+    weight: u8,
+    is_mono: bool,
+    left_cp: u32,
+    right_cp: u32,
+) f32;
 
 extern fn ziui_freetype_rasterize_glyph(
     font_size_px: f32,
@@ -33,6 +42,10 @@ pub fn setLocale(locale: []const u8) void {
 
 pub fn queryMetricsStyle(font_size_px: f32, weight: backend.FontWeight, mono: bool, out_metrics: *backend.Metrics) bool {
     return ziui_freetype_query_metrics(font_size_px, @intFromEnum(weight), mono, out_metrics);
+}
+
+pub fn queryKerningStyle(font_size_px: f32, weight: backend.FontWeight, mono: bool, left_cp: u21, right_cp: u21) f32 {
+    return ziui_freetype_query_kerning(font_size_px, @intFromEnum(weight), mono, @intCast(left_cp), @intCast(right_cp));
 }
 
 pub fn rasterizeGlyphStyle(

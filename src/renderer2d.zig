@@ -1139,20 +1139,29 @@ pub const Renderer2D = struct {
         const baseline_px = @round(baseline_y * atlas.dpi_scale);
         const rgba = packRgba(r, g, b, a);
 
+        var prev_cp: u21 = 0;
         var i: usize = 0;
         while (i < text.len) {
             const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
             if (i + seq_len > text.len) break;
             const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
             i += seq_len;
 
-            const glyph = atlas.ensureGlyph(slot, cp) orelse continue;
+            const glyph = atlas.ensureGlyph(slot, cp) orelse {
+                prev_cp = 0;
+                continue;
+            };
+            if (prev_cp != 0) {
+                cursor_x += atlas.kerningPx(slot, prev_cp, cp) * inv_dpi;
+            }
             if (glyph.width_px > 0.0 and glyph.height_px > 0.0) {
                 const x0 = @round((cursor_x + glyph.bearing_x_px * inv_dpi) * atlas.dpi_scale) * inv_dpi;
                 const y0 = (baseline_px - @round(glyph.bearing_y_px)) * inv_dpi;
@@ -1161,6 +1170,7 @@ pub const Renderer2D = struct {
                 self.pushQuad(x0, y0, x1, y1, glyph.u0, glyph.v0, glyph.u1, glyph.v1, rgba);
             }
             cursor_x += glyph.advance_x_px * inv_dpi;
+            prev_cp = cp;
         }
     }
 
@@ -1195,20 +1205,25 @@ pub const Renderer2D = struct {
         const inv_dpi = 1.0 / atlas.dpi_scale;
         var w: f32 = 0.0;
         var fit_end: usize = 0;
+        var prev_cp: u21 = 0;
         var i: usize = 0;
         while (i < text.len) {
             const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
             if (i + seq_len > text.len) break;
             const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
+            const kern = if (prev_cp != 0) atlas.kerningPx(slot, prev_cp, cp) * inv_dpi else 0.0;
             const adv = if (atlas.ensureGlyph(slot, cp)) |g_info| g_info.advance_x_px * inv_dpi else 0.0;
-            if (w + adv > budget) break;
-            w += adv;
+            if (w + kern + adv > budget) break;
+            w += kern + adv;
+            prev_cp = cp;
             i += seq_len;
             fit_end = i;
         }
@@ -1238,6 +1253,7 @@ pub const Renderer2D = struct {
         const limit = @max(16.0, max_w);
 
         var w: f32 = 0.0;
+        var prev_cp: u21 = 0;
         var i = start;
         var last_space_pos: ?usize = null;
         var last_space_next: usize = start;
@@ -1248,15 +1264,18 @@ pub const Renderer2D = struct {
             }
             const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
             if (i + seq_len > text.len) break;
             const cp = font_atlas.decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
+            const kern = if (prev_cp != 0) atlas.kerningPx(slot, prev_cp, cp) * inv_dpi else 0.0;
             const adv = if (atlas.ensureGlyph(slot, cp)) |g_info| g_info.advance_x_px * inv_dpi else 0.0;
-            if (w + adv > limit and i > start) {
+            if (w + kern + adv > limit and i > start) {
                 if (last_space_pos) |sp| {
                     return .{ .end = sp, .next_start = last_space_next };
                 }
@@ -1266,7 +1285,8 @@ pub const Renderer2D = struct {
                 last_space_pos = i;
                 last_space_next = i + seq_len;
             }
-            w += adv;
+            w += kern + adv;
+            prev_cp = cp;
             i += seq_len;
         }
         return .{ .end = text.len, .next_start = text.len };

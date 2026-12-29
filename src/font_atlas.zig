@@ -113,6 +113,41 @@ const GlyphCache = struct {
     }
 };
 
+/// Direct-mapped fixed-capacity cache for `(FontSlot, left_cp, right_cp)` -> horizontal kerning in pixels.
+const KerningCache = struct {
+    const cap: usize = 512;
+    const mask: usize = cap - 1;
+
+    keys: [cap]u64 = @splat(0),
+    vals: [cap]f32 = @splat(0.0),
+
+    fn packKey(slot: FontSlot, left_cp: u21, right_cp: u21) u64 {
+        return (@as(u64, 1) << 63) |
+            (@as(u64, @backingInt(slot)) << 42) |
+            (@as(u64, @intCast(left_cp)) << 21) |
+            @as(u64, @intCast(right_cp));
+    }
+
+    fn slotIndex(key: u64) usize {
+        const h = key ^ (key >> 23);
+        return @intCast((h *% 0x9e3779b97f4a7c15) >> (64 - 9));
+    }
+
+    fn get(self: *const KerningCache, slot: FontSlot, left_cp: u21, right_cp: u21) ?f32 {
+        const key = packKey(slot, left_cp, right_cp);
+        const idx = slotIndex(key) & mask;
+        if (self.keys[idx] == key) return self.vals[idx];
+        return null;
+    }
+
+    fn put(self: *KerningCache, slot: FontSlot, left_cp: u21, right_cp: u21, kern_px: f32) void {
+        const key = packKey(slot, left_cp, right_cp);
+        const idx = slotIndex(key) & mask;
+        self.keys[idx] = key;
+        self.vals[idx] = kern_px;
+    }
+};
+
 /// Single shared 1024x1024 R8 atlas storing Title, Body, Caption, and Mono glyphs + 2x2 white pixel block.
 /// Uses persistent GPU image (`copy_dst`) + dirty-row-band staging upload (zero texture recreation).
 pub const FontAtlas = struct {
@@ -131,6 +166,7 @@ pub const FontAtlas = struct {
     pack_y: i32 = 2,
     pack_row_h: i32 = 0,
     cache: GlyphCache = .{},
+    kerning_cache: KerningCache = .{},
 
     dirty: bool = false,
     dirty_y0: i32 = atlas_dim,
@@ -331,6 +367,7 @@ pub const FontAtlas = struct {
         self.pack_y = 2;
         self.pack_row_h = 0;
         self.cache = .{};
+        self.kerning_cache = .{};
 
         self.dirty = true;
         self.dirty_y0 = 0;
@@ -484,22 +521,44 @@ pub const FontAtlas = struct {
         return self.metrics[@backingInt(slot)].cap_height_px / self.dpi_scale;
     }
 
+    /// Returns subpixel horizontal kerning adjustment (in physical pixels) between `left_cp` and `right_cp`.
+    pub fn kerningPx(self: *FontAtlas, slot: FontSlot, left_cp: u21, right_cp: u21) f32 {
+        if (!font_backend.has_kerning) return 0.0;
+        if (slot.isMono() or left_cp == 0 or right_cp == 0 or left_cp >= 0x3000 or right_cp >= 0x3000) {
+            return 0.0;
+        }
+        if (self.kerning_cache.get(slot, left_cp, right_cp)) |cached| {
+            return cached;
+        }
+        const size_px = self.font_sizes_px[slot.styleIndex()];
+        const k = font_backend.queryKerningStyle(size_px, slot.weight(), false, left_cp, right_cp);
+        self.kerning_cache.put(slot, left_cp, right_cp, k);
+        return k;
+    }
+
     pub fn measureWidth(self: *FontAtlas, slot: FontSlot, text: []const u8) f32 {
         var total_px: f32 = 0.0;
+        var prev_cp: u21 = 0;
         var i: usize = 0;
         while (i < text.len) {
             const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
             if (i + seq_len > text.len) break;
             const cp = decodeUtf8Codepoint(text[i .. i + seq_len], seq_len) catch {
                 i += 1;
+                prev_cp = 0;
                 continue;
             };
             i += seq_len;
             if (self.ensureGlyph(slot, cp)) |glyph| {
+                if (prev_cp != 0) total_px += self.kerningPx(slot, prev_cp, cp);
                 total_px += glyph.advance_x_px;
+                prev_cp = cp;
+            } else {
+                prev_cp = 0;
             }
         }
         return total_px / self.dpi_scale;
@@ -547,8 +606,13 @@ test "Platform font backend rasterizes ASCII, CJK, and weighted glyphs with cach
     var info_w_mono: font_backend.GlyphBitmapInfo = .{};
     try std.testing.expect(font_backend.rasterizeGlyphStyle(25.0, .regular, true, 'i', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_i_mono));
     try std.testing.expect(font_backend.rasterizeGlyphStyle(25.0, .regular, true, 'W', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_w_mono));
-    // Allow 1px tolerance for FreeType hinted integer advance rounding (proportional 'i' vs 'W' differs by ~3x)
-    try std.testing.expectApproxEqAbs(info_i_mono.advance_x_px, info_w_mono.advance_x_px, 1.0);
+    // With FT_LOAD_TARGET_LIGHT + linearHoriAdvance, monospace 'i' and 'W' share identical subpixel advance
+    try std.testing.expectApproxEqAbs(info_i_mono.advance_x_px, info_w_mono.advance_x_px, 0.25);
+
+    // Monospace kerning is always 0; proportional kerning query must be finite and sane
+    try std.testing.expectEqual(@as(f32, 0.0), font_backend.queryKerningStyle(25.0, .regular, true, 'A', 'V'));
+    const k_av = font_backend.queryKerningStyle(26.0, .regular, false, 'A', 'V');
+    try std.testing.expect(std.math.isFinite(k_av) and @abs(k_av) < 10.0);
 
     var info_bold_mono: font_backend.GlyphBitmapInfo = .{};
     try std.testing.expect(font_backend.rasterizeGlyphStyle(25.0, .bold, true, 'M', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_bold_mono));

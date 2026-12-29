@@ -41,6 +41,7 @@ const impl = switch (builtin.target.os.tag) {
 };
 
 pub const backend_name: []const u8 = impl.backend_name;
+pub const has_kerning: bool = impl.has_kerning;
 
 pub fn queryMetrics(font_size_px: f32, weight: FontWeight, out_metrics: *Metrics) bool {
     return impl.queryMetricsStyle(font_size_px, weight, false, out_metrics);
@@ -48,6 +49,11 @@ pub fn queryMetrics(font_size_px: f32, weight: FontWeight, out_metrics: *Metrics
 
 pub fn queryMetricsStyle(font_size_px: f32, weight: FontWeight, mono: bool, out_metrics: *Metrics) bool {
     return impl.queryMetricsStyle(font_size_px, weight, mono, out_metrics);
+}
+
+pub fn queryKerningStyle(font_size_px: f32, weight: FontWeight, mono: bool, left_cp: u21, right_cp: u21) f32 {
+    if (!has_kerning) return 0.0;
+    return impl.queryKerningStyle(font_size_px, weight, mono, left_cp, right_cp);
 }
 
 pub fn rasterizeGlyph(

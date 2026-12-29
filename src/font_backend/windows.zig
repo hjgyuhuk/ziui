@@ -1,6 +1,7 @@
 const backend = @import("backend.zig");
 
 pub const backend_name: []const u8 = "DirectWrite (stub)";
+pub const has_kerning: bool = false;
 
 pub fn queryMetricsStyle(font_size_px: f32, weight: backend.FontWeight, mono: bool, out_metrics: *backend.Metrics) bool {
     _ = font_size_px;
@@ -8,6 +9,10 @@ pub fn queryMetricsStyle(font_size_px: f32, weight: backend.FontWeight, mono: bo
     _ = mono;
     out_metrics.* = .{};
     return false;
+}
+
+pub fn queryKerningStyle(_: f32, _: backend.FontWeight, _: bool, _: u21, _: u21) f32 {
+    return 0.0;
 }
 
 pub fn rasterizeGlyphStyle(

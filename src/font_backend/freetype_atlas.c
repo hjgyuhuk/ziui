@@ -225,6 +225,14 @@ void ziui_freetype_shutdown(void) {
     }
 }
 
+static void set_face_size_px(FT_Face face, float font_size_px) {
+    FT_F26Dot6 size_26_6 = (FT_F26Dot6)lroundf(font_size_px * 64.0f);
+    if (size_26_6 < 64) size_26_6 = 64;
+    if (FT_Set_Char_Size(face, 0, size_26_6, 72, 72) != 0) {
+        FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lroundf(font_size_px));
+    }
+}
+
 bool ziui_freetype_query_metrics(float font_size_px, uint8_t weight, bool is_mono, ZiuiMetrics *out_metrics) {
     if (!out_metrics || font_size_px <= 0.0f) return false;
 
@@ -234,20 +242,47 @@ bool ziui_freetype_query_metrics(float font_size_px, uint8_t weight, bool is_mon
     FT_Face face = get_cached_face(font_path, face_index);
     if (!face) return false;
 
-    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lroundf(font_size_px));
+    set_face_size_px(face, font_size_px);
     const float ascent = (float)face->size->metrics.ascender / 64.0f;
     const float descent = -(float)face->size->metrics.descender / 64.0f;
     out_metrics->ascent_px = ascent;
     out_metrics->descent_px = descent;
     out_metrics->cap_height_px = ascent * 0.72f;
 
-    if (FT_Load_Char(face, 'H', FT_LOAD_DEFAULT) == 0) {
+    if (FT_Load_Char(face, 'H', FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
         const float h_height = (float)face->glyph->metrics.height / 64.0f;
         if (h_height > 0.0f) {
             out_metrics->cap_height_px = h_height;
         }
     }
     return true;
+}
+
+float ziui_freetype_query_kerning(
+    float font_size_px,
+    uint8_t weight,
+    bool is_mono,
+    uint32_t left_cp,
+    uint32_t right_cp
+) {
+    if (is_mono || font_size_px <= 0.0f || left_cp == 0 || right_cp == 0) return 0.0f;
+
+    char font_path[512];
+    int face_index = 0;
+    if (!resolve_linux_font_for_codepoint(0, weight, false, font_path, sizeof(font_path), &face_index)) return 0.0f;
+    FT_Face face = get_cached_face(font_path, face_index);
+    if (!face || !FT_HAS_KERNING(face)) return 0.0f;
+
+    FT_UInt left_idx = FT_Get_Char_Index(face, (FT_ULong)left_cp);
+    FT_UInt right_idx = FT_Get_Char_Index(face, (FT_ULong)right_cp);
+    if (left_idx == 0 || right_idx == 0) return 0.0f;
+
+    set_face_size_px(face, font_size_px);
+    FT_Vector delta = {0, 0};
+    if (FT_Get_Kerning(face, left_idx, right_idx, FT_KERNING_UNFITTED, &delta) != 0) {
+        return 0.0f;
+    }
+    return (float)delta.x / 64.0f;
 }
 
 bool ziui_freetype_rasterize_glyph(
@@ -284,14 +319,18 @@ bool ziui_freetype_rasterize_glyph(
         if (!face) return false;
     }
 
-    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)lroundf(font_size_px));
-    if (FT_Load_Char(face, (FT_ULong)codepoint, FT_LOAD_RENDER) != 0) {
+    set_face_size_px(face, font_size_px);
+    if (FT_Load_Char(face, (FT_ULong)codepoint, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0) {
         return false;
     }
 
     FT_GlyphSlot slot = face->glyph;
     FT_Bitmap *bmp = &slot->bitmap;
-    out_info->advance_x_px = (float)slot->advance.x / 64.0f;
+    if (slot->linearHoriAdvance > 0) {
+        out_info->advance_x_px = (float)slot->linearHoriAdvance / 65536.0f;
+    } else {
+        out_info->advance_x_px = (float)slot->advance.x / 64.0f;
+    }
 
     const int32_t gw = (int32_t)bmp->width;
     const int32_t gh = (int32_t)bmp->rows;
