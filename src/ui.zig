@@ -54,6 +54,7 @@ const OverlayTextCmd = struct {
 /// or owned internally by a standalone `UiContext` in single-window apps.
 pub const SharedUiResources = struct {
     theme_mode: ThemeMode = .dark,
+    accent_rgb: u32 = 0,
     theme: Theme = Theme.dark(),
     strings: UiStrings = .{},
     motion: motion_mod.MotionEngine = motion_mod.basic,
@@ -97,7 +98,15 @@ pub const SharedUiResources = struct {
     pub fn setThemeMode(self: *SharedUiResources, mode: ThemeMode) void {
         self.theme_mode = mode;
         self.theme = Theme.forMode(mode);
+        if (self.accent_rgb != 0) {
+            self.theme.applyAccentRgb(self.accent_rgb, mode);
+        }
         self.renderer.text_gamma = if (mode == .light) 0.78 else 1.08;
+    }
+
+    pub fn setAccentColor(self: *SharedUiResources, rgb: u32) void {
+        self.accent_rgb = rgb & 0x00FFFFFF;
+        self.theme.applyAccentRgb(self.accent_rgb, self.theme_mode);
     }
 
     pub fn toggleThemeMode(self: *SharedUiResources) ThemeMode {
@@ -148,6 +157,7 @@ pub const SurfaceContext = UiContext;
 
 pub const UiContext = struct {
     theme_mode: ThemeMode = .dark,
+    accent_rgb: u32 = 0,
     theme: Theme = Theme.dark(),
     strings: UiStrings = .{},
     motion: motion_mod.MotionEngine = motion_mod.basic,
@@ -299,8 +309,19 @@ pub const UiContext = struct {
     pub fn setThemeMode(self: *UiContext, mode: ThemeMode) void {
         self.theme_mode = mode;
         self.theme = Theme.forMode(mode);
+        if (self.accent_rgb != 0) {
+            self.theme.applyAccentRgb(self.accent_rgb, mode);
+        }
         if (self.shared) |sh| {
             sh.setThemeMode(mode);
+        }
+    }
+
+    pub fn setAccentColor(self: *UiContext, rgb: u32) void {
+        self.accent_rgb = rgb & 0x00FFFFFF;
+        self.theme.applyAccentRgb(self.accent_rgb, self.theme_mode);
+        if (self.shared) |sh| {
+            sh.setAccentColor(self.accent_rgb);
         }
     }
 

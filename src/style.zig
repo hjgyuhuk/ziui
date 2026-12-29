@@ -106,6 +106,24 @@ pub const Theme = struct {
         };
     }
 
+    pub fn applyAccentRgb(self: *Theme, rgb: u32, mode: ThemeMode) void {
+        if (rgb == 0) {
+            const base = forMode(mode);
+            self.accent = base.accent;
+            self.accent_hover = base.accent_hover;
+            self.text_on_accent = base.text_on_accent;
+            return;
+        }
+        const c = Color.fromHex(@truncate(rgb), 1.0);
+        self.accent = c;
+        self.accent_hover = if (mode == .dark)
+            Color.mix(c, .{ .r = 1.0, .g = 1.0, .b = 1.0, .a = 1.0 }, 0.22)
+        else
+            Color.mix(c, .{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 1.0 }, 0.14);
+        const luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+        self.text_on_accent = if (luma > 0.65) Color.fromHex(0x111827, 1.0) else Color.fromHex(0xFFFFFF, 1.0);
+    }
+
     pub fn toneColor(self: Theme, tone: ui_tree.Tone) Color {
         return switch (tone) {
             .neutral => self.text_muted,
