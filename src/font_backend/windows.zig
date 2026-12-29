@@ -2,16 +2,18 @@ const backend = @import("backend.zig");
 
 pub const backend_name: []const u8 = "DirectWrite (stub)";
 
-pub fn queryMetrics(font_size_px: f32, weight: backend.FontWeight, out_metrics: *backend.Metrics) bool {
+pub fn queryMetricsStyle(font_size_px: f32, weight: backend.FontWeight, mono: bool, out_metrics: *backend.Metrics) bool {
     _ = font_size_px;
     _ = weight;
+    _ = mono;
     out_metrics.* = .{};
     return false;
 }
 
-pub fn rasterizeGlyph(
+pub fn rasterizeGlyphStyle(
     font_size_px: f32,
     weight: backend.FontWeight,
+    mono: bool,
     codepoint: u21,
     max_w: i32,
     max_h: i32,
@@ -20,6 +22,7 @@ pub fn rasterizeGlyph(
 ) bool {
     _ = font_size_px;
     _ = weight;
+    _ = mono;
     _ = codepoint;
     _ = max_w;
     _ = max_h;

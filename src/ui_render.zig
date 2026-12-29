@@ -45,6 +45,7 @@ pub fn slotForStyle(text_style: TextStyle) font_atlas.FontSlot {
         .title => .title_semibold,
         .body => .body,
         .caption => .caption,
+        .mono => .mono,
     };
 }
 
@@ -54,6 +55,7 @@ pub fn slotForStyleAndWeight(text_style: TextStyle, weight: ?ui_tree.FontWeight)
         .title => 0,
         .body => 1,
         .caption => 2,
+        .mono => 3,
     };
     const atlas_w: font_atlas.FontWeight = switch (w) {
         .regular => .regular,
@@ -218,11 +220,7 @@ fn renderNode(
             const color = if (node.spec.muted_text) theme.text_muted else theme.text_primary;
             const alpha = if (node.spec.disabled) color.a * 0.45 else color.a;
             const slot = slotForStyleAndWeight(node.spec.text_style, node.spec.font_weight);
-            const line_h: f32 = switch (node.spec.text_style) {
-                .title => 22.0,
-                .body => 18.0,
-                .caption => 15.0,
-            };
+            const line_h = node.spec.text_style.lineHeight();
             const top_pad = (line_h - atlas.capHeightLogical(slot)) * 0.5;
             renderer.pushTextWrapped(atlas, slot, rect.x, rect.y + top_pad - (atlas.ascentLogical(slot) - atlas.capHeightLogical(slot)), rect.w, line_h, node.valueSlice(), color.r, color.g, color.b, alpha);
         },

@@ -138,11 +138,7 @@ pub fn labelWithWeight(
     weight: ?ui_tree.FontWeight,
     muted: bool,
 ) void {
-    const h: f32 = switch (text_style) {
-        .title => 22.0,
-        .body => 18.0,
-        .caption => 15.0,
-    };
+    const h = text_style.lineHeight();
     const idx = ctx.tree.acquireNode(id_with_salt, .{
         .kind = .label,
         .size_x = .{ .grow = 1.0 },
@@ -167,11 +163,7 @@ pub fn labelEllipsisWithWeight(
     weight: ?ui_tree.FontWeight,
     muted: bool,
 ) void {
-    const h: f32 = switch (text_style) {
-        .title => 22.0,
-        .body => 18.0,
-        .caption => 15.0,
-    };
+    const h = text_style.lineHeight();
     const idx = ctx.tree.acquireNode(id_with_salt, .{
         .kind = .label,
         .size_x = .{ .grow = 1.0 },

@@ -43,7 +43,11 @@ const impl = switch (builtin.target.os.tag) {
 pub const backend_name: []const u8 = impl.backend_name;
 
 pub fn queryMetrics(font_size_px: f32, weight: FontWeight, out_metrics: *Metrics) bool {
-    return impl.queryMetrics(font_size_px, weight, out_metrics);
+    return impl.queryMetricsStyle(font_size_px, weight, false, out_metrics);
+}
+
+pub fn queryMetricsStyle(font_size_px: f32, weight: FontWeight, mono: bool, out_metrics: *Metrics) bool {
+    return impl.queryMetricsStyle(font_size_px, weight, mono, out_metrics);
 }
 
 pub fn rasterizeGlyph(
@@ -55,9 +59,22 @@ pub fn rasterizeGlyph(
     out_gray_pixels: []u8,
     out_info: *GlyphBitmapInfo,
 ) bool {
+    return rasterizeGlyphStyle(font_size_px, weight, false, codepoint, max_w, max_h, out_gray_pixels, out_info);
+}
+
+pub fn rasterizeGlyphStyle(
+    font_size_px: f32,
+    weight: FontWeight,
+    mono: bool,
+    codepoint: u21,
+    max_w: i32,
+    max_h: i32,
+    out_gray_pixels: []u8,
+    out_info: *GlyphBitmapInfo,
+) bool {
     const required: usize = @intCast(@max(0, max_w) * @max(0, max_h));
     if (out_gray_pixels.len < required) return false;
-    return impl.rasterizeGlyph(font_size_px, weight, codepoint, max_w, max_h, out_gray_pixels, out_info);
+    return impl.rasterizeGlyphStyle(font_size_px, weight, mono, codepoint, max_w, max_h, out_gray_pixels, out_info);
 }
 
 pub fn setLocale(locale: []const u8) void {

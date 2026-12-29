@@ -20,11 +20,12 @@ typedef struct ZiuiMetrics {
     float cap_height_px;
 } ZiuiMetrics;
 
-#define ZIUI_CT_FONT_CACHE_CAP 16
+#define ZIUI_CT_FONT_CACHE_CAP 32
 
 typedef struct CachedFont {
     float size_px;
     uint8_t weight;
+    bool is_mono;
     CTFontRef font;
 } CachedFont;
 
@@ -61,10 +62,34 @@ static CGColorSpaceRef get_gray_space(void) {
     return g_gray_space;
 }
 
-static CTFontRef create_weighted_ui_font(float font_size_px, uint8_t weight) {
-    CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (CGFloat)font_size_px, g_locale_cf);
-    if (!base) {
-        base = CTFontCreateWithName(CFSTR("Helvetica Neue"), (CGFloat)font_size_px, NULL);
+static CTFontRef create_weighted_ui_font(float font_size_px, uint8_t weight, bool is_mono) {
+    CTFontRef base = NULL;
+    if (is_mono) {
+        base = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, (CGFloat)font_size_px, g_locale_cf);
+        if (!base) {
+            base = CTFontCreateWithName(CFSTR("Menlo-Regular"), (CGFloat)font_size_px, NULL);
+        }
+        // Menlo only ships Regular and Bold faces, so medium falls back to Regular and semibold/bold use Bold.
+        if (!base || weight == 0) return base;
+        if (weight >= 2) {
+            CTFontRef bold_mono = CTFontCreateCopyWithSymbolicTraits(
+                base,
+                0.0,
+                NULL,
+                kCTFontTraitBold,
+                kCTFontTraitBold
+            );
+            if (bold_mono) {
+                CFRelease(base);
+                return bold_mono;
+            }
+        }
+        return base;
+    } else {
+        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (CGFloat)font_size_px, g_locale_cf);
+        if (!base) {
+            base = CTFontCreateWithName(CFSTR("Helvetica Neue"), (CGFloat)font_size_px, NULL);
+        }
     }
     if (!base || weight == 0) return base;
 
@@ -133,19 +158,22 @@ static CTFontRef create_weighted_ui_font(float font_size_px, uint8_t weight) {
     return base;
 }
 
-static CTFontRef get_cached_ui_font(float font_size_px, uint8_t weight) {
+static CTFontRef get_cached_ui_font(float font_size_px, uint8_t weight, bool is_mono) {
     for (int32_t i = 0; i < g_font_cache_count; ++i) {
-        if (g_font_cache[i].weight == weight && fabsf(g_font_cache[i].size_px - font_size_px) < 0.05f) {
+        if (g_font_cache[i].weight == weight &&
+            g_font_cache[i].is_mono == is_mono &&
+            fabsf(g_font_cache[i].size_px - font_size_px) < 0.05f) {
             return g_font_cache[i].font;
         }
     }
 
-    CTFontRef font = create_weighted_ui_font(font_size_px, weight);
+    CTFontRef font = create_weighted_ui_font(font_size_px, weight, is_mono);
     if (!font) return NULL;
 
     if (g_font_cache_count < ZIUI_CT_FONT_CACHE_CAP) {
         g_font_cache[g_font_cache_count].size_px = font_size_px;
         g_font_cache[g_font_cache_count].weight = weight;
+        g_font_cache[g_font_cache_count].is_mono = is_mono;
         g_font_cache[g_font_cache_count].font = font;
         g_font_cache_count++;
     } else {
@@ -154,6 +182,7 @@ static CTFontRef get_cached_ui_font(float font_size_px, uint8_t weight) {
         memmove(&g_font_cache[0], &g_font_cache[1], sizeof(CachedFont) * (ZIUI_CT_FONT_CACHE_CAP - 1));
         g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].size_px = font_size_px;
         g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].weight = weight;
+        g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].is_mono = is_mono;
         g_font_cache[ZIUI_CT_FONT_CACHE_CAP - 1].font = font;
     }
     return font;
@@ -171,9 +200,9 @@ void ziui_coretext_shutdown(void) {
     }
 }
 
-bool ziui_coretext_query_metrics(float font_size_px, uint8_t weight, ZiuiMetrics *out_metrics) {
+bool ziui_coretext_query_metrics(float font_size_px, uint8_t weight, bool is_mono, ZiuiMetrics *out_metrics) {
     if (!out_metrics || font_size_px <= 0.0f) return false;
-    CTFontRef font = get_cached_ui_font(font_size_px, weight);
+    CTFontRef font = get_cached_ui_font(font_size_px, weight, is_mono);
     if (!font) return false;
 
     out_metrics->ascent_px = (float)CTFontGetAscent(font);
@@ -185,6 +214,7 @@ bool ziui_coretext_query_metrics(float font_size_px, uint8_t weight, ZiuiMetrics
 bool ziui_coretext_rasterize_glyph(
     float font_size_px,
     uint8_t weight,
+    bool is_mono,
     uint32_t codepoint,
     int32_t max_w,
     int32_t max_h,
@@ -196,7 +226,7 @@ bool ziui_coretext_rasterize_glyph(
     }
     memset(out_info, 0, sizeof(ZiuiGlyphBitmapInfo));
 
-    CTFontRef base_font = get_cached_ui_font(font_size_px, weight);
+    CTFontRef base_font = get_cached_ui_font(font_size_px, weight, is_mono);
     if (!base_font) return false;
 
     UniChar utf16[2];

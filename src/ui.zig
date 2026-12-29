@@ -67,7 +67,7 @@ pub const SharedUiResources = struct {
         self.setThemeMode(if (platform.isSystemDarkMode()) .dark else .light);
         self.max_dpi_scale = @max(1.0, dpi_scale);
         const r_ok = self.renderer.setup();
-        const f_ok = r_ok and self.font_atlas.setup(.{ 15.0, 13.0, 11.0 }, self.max_dpi_scale);
+        const f_ok = r_ok and self.font_atlas.setup(.{ 15.0, 13.0, 11.0, 12.5 }, self.max_dpi_scale);
         if (!f_ok) {
             self.shutdown();
             return false;
@@ -81,7 +81,7 @@ pub const SharedUiResources = struct {
         self.setThemeMode(if (platform.isSystemDarkMode()) .dark else .light);
         self.max_dpi_scale = @max(1.0, dpi_scale);
         const r_ok = self.renderer.setupCpuOnly();
-        const f_ok = r_ok and self.font_atlas.setupCpuOnly(.{ 15.0, 13.0, 11.0 }, self.max_dpi_scale);
+        const f_ok = r_ok and self.font_atlas.setupCpuOnly(.{ 15.0, 13.0, 11.0, 12.5 }, self.max_dpi_scale);
         if (!f_ok) {
             self.shutdown();
             return false;
@@ -357,11 +357,7 @@ pub const UiContext = struct {
     }
 
     pub fn measureWrappedTextHeight(self: *UiContext, text_style: TextStyle, weight: ?FontWeight, text: []const u8, max_w: f32) f32 {
-        const line_h: f32 = switch (text_style) {
-            .title => 22.0,
-            .body => 18.0,
-            .caption => 15.0,
-        };
+        const line_h = text_style.lineHeight();
         return renderer2d.Renderer2D.measureWrappedHeight(
             self.fontAtlas(),
             ui_render.slotForStyleAndWeight(text_style, weight),

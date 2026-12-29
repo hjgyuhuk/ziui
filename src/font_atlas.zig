@@ -9,7 +9,7 @@ pub const Metrics = font_backend.Metrics;
 pub const FontWeight = font_backend.FontWeight;
 pub const backend_name: []const u8 = font_backend.backend_name;
 
-pub const style_count: usize = 3;
+pub const style_count: usize = 4;
 pub const weight_count: usize = 4;
 pub const slot_count: usize = style_count * weight_count;
 
@@ -17,18 +17,26 @@ pub const FontSlot = enum(u8) {
     title = 0,
     body = 1,
     caption = 2,
-    title_medium = 3,
-    body_medium = 4,
-    caption_medium = 5,
-    title_semibold = 6,
-    body_semibold = 7,
-    caption_semibold = 8,
-    title_bold = 9,
-    body_bold = 10,
-    caption_bold = 11,
+    mono = 3,
+    title_medium = 4,
+    body_medium = 5,
+    caption_medium = 6,
+    mono_medium = 7,
+    title_semibold = 8,
+    body_semibold = 9,
+    caption_semibold = 10,
+    mono_semibold = 11,
+    title_bold = 12,
+    body_bold = 13,
+    caption_bold = 14,
+    mono_bold = 15,
 
     pub fn styleIndex(self: FontSlot) usize {
         return @as(usize, @intFromEnum(self)) % style_count;
+    }
+
+    pub fn isMono(self: FontSlot) bool {
+        return self.styleIndex() == 3;
     }
 
     pub fn weight(self: FontSlot) FontWeight {
@@ -105,7 +113,7 @@ const GlyphCache = struct {
     }
 };
 
-/// Single shared 1024x1024 R8 atlas storing Title, Body, and Caption glyphs + 2x2 white pixel block.
+/// Single shared 1024x1024 R8 atlas storing Title, Body, Caption, and Mono glyphs + 2x2 white pixel block.
 /// Uses persistent GPU image (`copy_dst`) + dirty-row-band staging upload (zero texture recreation).
 pub const FontAtlas = struct {
     image: sg.Image = .{},
@@ -114,8 +122,8 @@ pub const FontAtlas = struct {
     staging_buf: sg.Buffer = .{},
 
     dpi_scale: f32 = 1.0,
-    sizes_logical: [style_count]f32 = .{ 15.0, 13.0, 11.0 },
-    font_sizes_px: [style_count]f32 = .{ 15.0, 13.0, 11.0 },
+    sizes_logical: [style_count]f32 = .{ 15.0, 13.0, 11.0, 12.5 },
+    font_sizes_px: [style_count]f32 = .{ 15.0, 13.0, 11.0, 12.5 },
     metrics: [slot_count]Metrics = @splat(.{}),
 
     gray_pixels: ?[]u8 = null,
@@ -127,6 +135,7 @@ pub const FontAtlas = struct {
     dirty: bool = false,
     dirty_y0: i32 = atlas_dim,
     dirty_y1: i32 = 0,
+    flushed_this_frame: bool = false,
     was_reset_this_frame: bool = false,
     gpu_managed: bool = false,
     ready: bool = false,
@@ -187,6 +196,7 @@ pub const FontAtlas = struct {
         self.dirty = false;
         self.dirty_y0 = atlas_dim;
         self.dirty_y1 = 0;
+        self.flushed_this_frame = false;
         self.gpu_managed = true;
         self.ready = true;
         return true;
@@ -232,6 +242,7 @@ pub const FontAtlas = struct {
                 sg.destroyView(self.view);
                 sg.destroyImage(self.image);
             }
+            self.flushed_this_frame = false;
             self.gpu_managed = false;
             self.ready = false;
         }
@@ -242,9 +253,10 @@ pub const FontAtlas = struct {
         font_backend.shutdown();
     }
 
-    /// Clears per-frame reset flag and proactively resets near-full atlas before any UI vertices are recorded.
+    /// Clears per-frame flags and proactively resets near-full atlas before any UI vertices are recorded.
     pub fn beginFrame(self: *FontAtlas) bool {
         self.was_reset_this_frame = false;
+        self.flushed_this_frame = false;
         if (self.ready and self.pack_y > atlas_dim - 96) {
             self.resetPacking(self.dpi_scale);
             self.was_reset_this_frame = true;
@@ -296,7 +308,7 @@ pub const FontAtlas = struct {
         for (0..slot_count) |i| {
             const slot: FontSlot = @enumFromInt(@as(u8, @intCast(i)));
             const size_px = self.font_sizes_px[slot.styleIndex()];
-            if (!font_backend.queryMetrics(size_px, slot.weight(), &self.metrics[i])) {
+            if (!font_backend.queryMetricsStyle(size_px, slot.weight(), slot.isMono(), &self.metrics[i])) {
                 self.metrics[i] = .{
                     .ascent_px = size_px * 0.8,
                     .descent_px = size_px * 0.2,
@@ -325,7 +337,7 @@ pub const FontAtlas = struct {
         self.dirty_y1 = atlas_dim;
 
         // Pre-warm ASCII 32..126 across default semantic slots (other weights rasterize on demand)
-        const slots = [_]FontSlot{ .title_semibold, .body, .caption };
+        const slots = [_]FontSlot{ .title_semibold, .body, .caption, .mono };
         for (slots) |slot| {
             var cp: u21 = 32;
             while (cp <= 126) : (cp += 1) {
@@ -335,8 +347,10 @@ pub const FontAtlas = struct {
     }
 
     /// Uploads only the dirty row band into the persistent GPU texture (outside render pass).
+    /// Sokol forbids writing to a transient staging buffer after it has been copied from in the same frame,
+    /// so at most one GPU copy runs per frame; subsequent dirty writes remain queued for the next frame.
     pub fn flushIfDirty(self: *FontAtlas) void {
-        if (!self.ready or !self.gpu_managed or !self.dirty) return;
+        if (!self.ready or !self.gpu_managed or !self.dirty or self.flushed_this_frame) return;
         const gray = self.gray_pixels orelse return;
 
         const y0 = std.math.clamp(self.dirty_y0, 0, atlas_dim);
@@ -365,6 +379,7 @@ pub const FontAtlas = struct {
                     .height = rows,
                 },
             });
+            self.flushed_this_frame = true;
         }
 
         self.dirty = false;
@@ -403,7 +418,7 @@ pub const FontAtlas = struct {
         var scratch: [glyph_scratch_bytes]u8 = undefined;
         var info: font_backend.GlyphBitmapInfo = .{};
         const size_px = self.font_sizes_px[slot.styleIndex()];
-        if (!font_backend.rasterizeGlyph(size_px, slot.weight(), cp, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info)) {
+        if (!font_backend.rasterizeGlyphStyle(size_px, slot.weight(), slot.isMono(), cp, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info)) {
             // Cache zero-width placeholder so missing/oversized codepoints never trigger per-frame atlas resets
             self.cache.put(slot, cp, .{});
             return .rasterize_failed;
@@ -523,4 +538,27 @@ test "Platform font backend rasterizes ASCII, CJK, and weighted glyphs with cach
     var info_cjk: font_backend.GlyphBitmapInfo = .{};
     try std.testing.expect(font_backend.rasterizeGlyph(26.0, .semibold, 0x4E2D, glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_cjk));
     try std.testing.expect(info_cjk.width > 0 and info_cjk.height > 0 and info_cjk.advance_x_px > 0.0);
+
+    var mono_metrics: Metrics = .{};
+    try std.testing.expect(font_backend.queryMetricsStyle(25.0, .regular, true, &mono_metrics));
+    try std.testing.expect(mono_metrics.ascent_px > 0.0);
+
+    var info_i_mono: font_backend.GlyphBitmapInfo = .{};
+    var info_w_mono: font_backend.GlyphBitmapInfo = .{};
+    try std.testing.expect(font_backend.rasterizeGlyphStyle(25.0, .regular, true, 'i', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_i_mono));
+    try std.testing.expect(font_backend.rasterizeGlyphStyle(25.0, .regular, true, 'W', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_w_mono));
+    // Allow 1px tolerance for FreeType hinted integer advance rounding (proportional 'i' vs 'W' differs by ~3x)
+    try std.testing.expectApproxEqAbs(info_i_mono.advance_x_px, info_w_mono.advance_x_px, 1.0);
+
+    var info_bold_mono: font_backend.GlyphBitmapInfo = .{};
+    try std.testing.expect(font_backend.rasterizeGlyphStyle(25.0, .bold, true, 'M', glyph_scratch_dim, glyph_scratch_dim, &scratch, &info_bold_mono));
+    try std.testing.expect(info_bold_mono.width > 0 and info_bold_mono.advance_x_px > 0.0);
+}
+
+test "FontSlot styleIndex, weight, isMono, and fromStyleAndWeight stay consistent" {
+    for (0..slot_count) |i| {
+        const slot: FontSlot = @enumFromInt(@as(u8, @intCast(i)));
+        try std.testing.expectEqual(slot, FontSlot.fromStyleAndWeight(@intCast(slot.styleIndex()), slot.weight()));
+        try std.testing.expectEqual(slot.styleIndex() == 3, slot.isMono());
+    }
 }

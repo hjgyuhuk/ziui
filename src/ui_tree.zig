@@ -112,6 +112,16 @@ pub const TextStyle = enum {
     title,
     body,
     caption,
+    mono,
+
+    pub fn lineHeight(self: TextStyle) f32 {
+        return switch (self) {
+            .title => 22.0,
+            .body => 18.0,
+            .caption => 15.0,
+            .mono => 18.0,
+        };
+    }
 };
 
 pub const FontWeight = enum(u8) {
@@ -639,11 +649,7 @@ pub const UiTree = struct {
     }
 
     fn noopWrappedHeight(_: void, text_style: TextStyle, _: ?FontWeight, _: []const u8, _: f32) f32 {
-        return switch (text_style) {
-            .title => 22.0,
-            .body => 18.0,
-            .caption => 15.0,
-        };
+        return text_style.lineHeight();
     }
 
     /// Computes screen-space Rects using two-pass O(N) layout (Constraints Down, Sizes Up -> Place).

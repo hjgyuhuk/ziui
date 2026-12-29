@@ -5,12 +5,14 @@ pub const backend_name: []const u8 = "FreeType2";
 extern fn ziui_freetype_query_metrics(
     font_size_px: f32,
     weight: u8,
+    is_mono: bool,
     out_metrics: *backend.Metrics,
 ) bool;
 
 extern fn ziui_freetype_rasterize_glyph(
     font_size_px: f32,
     weight: u8,
+    is_mono: bool,
     codepoint: u32,
     max_w: i32,
     max_h: i32,
@@ -29,13 +31,14 @@ pub fn setLocale(locale: []const u8) void {
     ziui_freetype_set_locale(if (n > 0) zbuf[0..n :0].ptr else null);
 }
 
-pub fn queryMetrics(font_size_px: f32, weight: backend.FontWeight, out_metrics: *backend.Metrics) bool {
-    return ziui_freetype_query_metrics(font_size_px, @intFromEnum(weight), out_metrics);
+pub fn queryMetricsStyle(font_size_px: f32, weight: backend.FontWeight, mono: bool, out_metrics: *backend.Metrics) bool {
+    return ziui_freetype_query_metrics(font_size_px, @intFromEnum(weight), mono, out_metrics);
 }
 
-pub fn rasterizeGlyph(
+pub fn rasterizeGlyphStyle(
     font_size_px: f32,
     weight: backend.FontWeight,
+    mono: bool,
     codepoint: u21,
     max_w: i32,
     max_h: i32,
@@ -45,6 +48,7 @@ pub fn rasterizeGlyph(
     return ziui_freetype_rasterize_glyph(
         font_size_px,
         @intFromEnum(weight),
+        mono,
         @intCast(codepoint),
         max_w,
         max_h,
