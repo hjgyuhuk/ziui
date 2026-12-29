@@ -67,7 +67,7 @@
 1. 在目标项目的 `build.zig.zon` 中添加 `ziui` 依赖：
 
 ```sh
-zig fetch --save git+https://github.com/<your-org>/ziui.git
+zig fetch --save git+https://github.com/hjgyuhuk/ziui.git
 # 或本地路径依赖：.ziui = .{ .path = "../ziui" }
 ```
 
