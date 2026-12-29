@@ -67,7 +67,7 @@ A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed arou
 1. Add `ziui` to your `build.zig.zon`:
 
 ```sh
-zig fetch --save git+https://github.com/<your-org>/ziui.git
+zig fetch --save git+https://github.com/hjgyuhuk/ziui.git
 # Or use a local path dependency: .ziui = .{ .path = "../ziui" }
 ```
 
