@@ -4,6 +4,9 @@ English | [中文](README_ZH.md) | [API Reference](doc/API.md) | [Motion Protoco
 
 A lightweight GUI library built with Zig `0.17.1` and `sokol-zig`, designed around an **Immediate-Mode API + Persistent Retained Cache Tree** architecture (inspired by Ryan Fleury / RAD Debugger).
 
+<img width="1284" height="934" alt="image" src="https://github.com/user-attachments/assets/b9044935-413c-42e2-a918-94fe6ca3b502" />
+
+
 ## Highlights
 
 - **Immediate-Mode API + Persistent Retained Tree** (`src/ui_tree.zig`)
