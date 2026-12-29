@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const window = @import("window.zig");
 const style = @import("../style.zig");
 const ui = @import("../ui.zig");
@@ -62,12 +63,15 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
     extern fn ziui_ms_create_shm_surface(logical_w: i32, logical_h: i32) i32;
     extern fn ziui_ms_commit_shm_solid(id: i32, logical_w: i32, logical_h: i32, xrgb8888: u32) bool;
     extern fn ziui_ms_commit_shm_xrgb(id: i32, logical_w: i32, logical_h: i32, buf_w: i32, buf_h: i32, xrgb_pixels: [*]const u8) bool;
+    extern fn ziui_ms_set_shm_viewport(id: i32, logical_w: i32, logical_h: i32) void;
     extern fn ziui_ms_set_cursor_shape(shape: u32) void;
     extern fn ziui_ms_resize_surface(id: i32, logical_w: i32, logical_h: i32) void;
     extern fn ziui_ms_get_display() ?*anyopaque;
     extern fn ziui_ms_get_wl_surface(id: i32) ?*anyopaque;
     extern fn ziui_ms_destroy_surface(id: i32) void;
     extern fn ziui_ms_make_current(id: i32) bool;
+    extern fn ziui_ms_prepare_present(id: i32) void;
+    extern fn ziui_ms_cancel_present(id: i32) void;
     extern fn ziui_ms_swap(id: i32) void;
     extern fn ziui_ms_set_input_region(id: i32, x: i32, y: i32, w: i32, h: i32) void;
     extern fn ziui_ms_can_draw(id: i32) bool;
@@ -116,6 +120,28 @@ const linux_ffi = if (builtin.target.os.tag == .linux) struct {
         batches: [*]const ZiuiGlesBatch,
         batch_count: u32,
     ) void;
+
+    extern fn ziui_vk_upload_atlas_rows(y0: i32, rows: i32, pixels: [*]const u8) void;
+    extern fn ziui_vk_icon_atlas_tex_id() u32;
+    extern fn ziui_vk_upload_icon_rows(y0: i32, rows: i32, rgba_pixels: [*]const u8) void;
+    extern fn ziui_vk_render(
+        fb_w: i32,
+        fb_h: i32,
+        logical_w: f32,
+        logical_h: f32,
+        clear_r: f32,
+        clear_g: f32,
+        clear_b: f32,
+        clear_a: f32,
+        text_gamma: f32,
+        surface_opacity: f32,
+        verts: [*]const renderer2d.Vertex2D,
+        vert_count: u32,
+        sdf_rects: [*]const renderer2d.SdfRect,
+        sdf_rect_count: u32,
+        batches: [*]const ZiuiGlesBatch,
+        batch_count: u32,
+    ) bool;
 } else struct {};
 
 fn mapEventKind(kind: i32) window.EventType {
@@ -168,12 +194,12 @@ pub const MultiSurfaceHost = struct {
     pub fn init() !MultiSurfaceHost {
         if (builtin.target.os.tag != .linux) return error.UnsupportedPlatform;
         if (!linux_ffi.ziui_ms_init()) return error.WaylandInitFailed;
-        return .{ .gles_ready = false };
+        return .{ .gles_ready = build_options.use_vulkan };
     }
 
     pub fn deinit(self: *MultiSurfaceHost) void {
         if (builtin.target.os.tag != .linux) return;
-        if (self.gles_ready) {
+        if (!build_options.use_vulkan and self.gles_ready) {
             linux_ffi.ziui_gles3_shutdown();
             self.gles_ready = false;
         }
@@ -184,7 +210,7 @@ pub const MultiSurfaceHost = struct {
         if (builtin.target.os.tag != .linux) return error.UnsupportedPlatform;
         const id = linux_ffi.ziui_ms_create_window(title.ptr, width, height, transparent);
         if (id < 0) return error.SurfaceCreateFailed;
-        if (!self.gles_ready) {
+        if (!build_options.use_vulkan and !self.gles_ready) {
             if (!linux_ffi.ziui_ms_make_current(id) or !linux_ffi.ziui_gles3_init()) {
                 linux_ffi.ziui_ms_destroy_surface(id);
                 return error.GlesInitFailed;
@@ -198,7 +224,7 @@ pub const MultiSurfaceHost = struct {
         if (builtin.target.os.tag != .linux) return error.UnsupportedPlatform;
         const id = linux_ffi.ziui_ms_create_shell_surface(width, height, transparent);
         if (id < 0) return error.SurfaceCreateFailed;
-        if (!self.gles_ready) {
+        if (!build_options.use_vulkan and !self.gles_ready) {
             if (!linux_ffi.ziui_ms_make_current(id) or !linux_ffi.ziui_gles3_init()) {
                 linux_ffi.ziui_ms_destroy_surface(id);
                 return error.GlesInitFailed;
@@ -237,6 +263,11 @@ pub const MultiSurfaceHost = struct {
         const need: usize = @intCast(buf_w * buf_h * 4);
         if (xrgb_pixels.len < need) return false;
         return linux_ffi.ziui_ms_commit_shm_xrgb(id, logical_w, logical_h, buf_w, buf_h, xrgb_pixels.ptr);
+    }
+
+    pub fn setShmViewport(_: *MultiSurfaceHost, id: SurfaceId, logical_w: i32, logical_h: i32) void {
+        if (builtin.target.os.tag != .linux) return;
+        linux_ffi.ziui_ms_set_shm_viewport(id, logical_w, logical_h);
     }
 
     pub fn setCursorShape(_: *MultiSurfaceHost, shape: u32) void {
@@ -373,6 +404,9 @@ pub const MultiSurfaceHost = struct {
 
     pub fn iconAtlasTexId(self: *const MultiSurfaceHost) u32 {
         if (builtin.target.os.tag != .linux or !self.gles_ready) return 0;
+        if (build_options.use_vulkan) {
+            return linux_ffi.ziui_vk_icon_atlas_tex_id();
+        }
         return linux_ffi.ziui_gles3_icon_atlas_tex_id();
     }
 
@@ -390,6 +424,10 @@ pub const MultiSurfaceHost = struct {
 
     pub fn uploadIconAtlasRows(self: *MultiSurfaceHost, surface_id: SurfaceId, y0: i32, rows: i32, rgba_pixels: []const u8) void {
         if (builtin.target.os.tag != .linux or !self.gles_ready or rows <= 0 or rgba_pixels.len == 0) return;
+        if (build_options.use_vulkan) {
+            linux_ffi.ziui_vk_upload_icon_rows(y0, rows, rgba_pixels.ptr);
+            return;
+        }
         if (!linux_ffi.ziui_ms_make_current(surface_id)) return;
         linux_ffi.ziui_gles3_upload_icon_rows(y0, rows, rgba_pixels.ptr);
     }
@@ -442,7 +480,11 @@ pub const MultiSurfaceHost = struct {
 
         const atlas = ctx.fontAtlas();
         if (atlas.takeDirtyRows()) |dirty| {
-            linux_ffi.ziui_gles3_upload_atlas_rows(dirty.y0, dirty.y1 - dirty.y0, dirty.pixels.ptr);
+            if (build_options.use_vulkan) {
+                linux_ffi.ziui_vk_upload_atlas_rows(dirty.y0, dirty.y1 - dirty.y0, dirty.pixels.ptr);
+            } else {
+                linux_ffi.ziui_gles3_upload_atlas_rows(dirty.y0, dirty.y1 - dirty.y0, dirty.pixels.ptr);
+            }
         }
 
         const rend = ctx.renderer2dConst();
@@ -482,24 +524,49 @@ pub const MultiSurfaceHost = struct {
         }};
         const r_ptr: [*]const renderer2d.SdfRect = if (sdf_rects.len > 0) sdf_rects.ptr else &empty_r;
 
-        linux_ffi.ziui_gles3_render(
-            ctx.fb_w,
-            ctx.fb_h,
-            ctx.logical_w,
-            ctx.logical_h,
-            clear.r,
-            clear.g,
-            clear.b,
-            clear.a,
-            rend.text_gamma,
-            std.math.clamp(opacity, 0.0, 1.0),
-            v_ptr,
-            @intCast(verts.len),
-            r_ptr,
-            @intCast(sdf_rects.len),
-            &gl_batches,
-            @intCast(count),
-        );
-        linux_ffi.ziui_ms_swap(id);
+        if (build_options.use_vulkan) {
+            linux_ffi.ziui_ms_prepare_present(id);
+            const presented = linux_ffi.ziui_vk_render(
+                ctx.fb_w,
+                ctx.fb_h,
+                ctx.logical_w,
+                ctx.logical_h,
+                clear.r,
+                clear.g,
+                clear.b,
+                clear.a,
+                rend.text_gamma,
+                std.math.clamp(opacity, 0.0, 1.0),
+                v_ptr,
+                @intCast(verts.len),
+                r_ptr,
+                @intCast(sdf_rects.len),
+                &gl_batches,
+                @intCast(count),
+            );
+            if (!presented) {
+                linux_ffi.ziui_ms_cancel_present(id);
+            }
+        } else {
+            linux_ffi.ziui_gles3_render(
+                ctx.fb_w,
+                ctx.fb_h,
+                ctx.logical_w,
+                ctx.logical_h,
+                clear.r,
+                clear.g,
+                clear.b,
+                clear.a,
+                rend.text_gamma,
+                std.math.clamp(opacity, 0.0, 1.0),
+                v_ptr,
+                @intCast(verts.len),
+                r_ptr,
+                @intCast(sdf_rects.len),
+                &gl_batches,
+                @intCast(count),
+            );
+            linux_ffi.ziui_ms_swap(id);
+        }
     }
 };

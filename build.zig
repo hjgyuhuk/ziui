@@ -1,6 +1,6 @@
 const std = @import("std");
 
-fn attachPlatformFontBackend(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+fn attachPlatformFontBackend(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, use_vulkan: bool) void {
     mod.link_libc = true;
     switch (target.result.os.tag) {
         .macos => {
@@ -31,14 +31,26 @@ fn attachPlatformFontBackend(b: *std.Build, mod: *std.Build.Module, target: std.
                 .file = b.path("src/platform/wayland/wayland_backend.c"),
                 .flags = &.{"-std=c11"},
             });
-            mod.addCSourceFile(.{
-                .file = b.path("src/platform/wayland/gles3_renderer.c"),
-                .flags = &.{"-std=c11"},
-            });
-            mod.addCSourceFile(.{
-                .file = b.path("src/platform/wayland/multi_surface.c"),
-                .flags = &.{"-std=c11"},
-            });
+            if (use_vulkan) {
+                mod.addCSourceFile(.{
+                    .file = b.path("src/platform/wayland/vk_renderer.c"),
+                    .flags = &.{"-std=c11"},
+                });
+                mod.addCSourceFile(.{
+                    .file = b.path("src/platform/wayland/multi_surface.c"),
+                    .flags = &.{ "-std=c11", "-DZIUI_USE_VULKAN=1" },
+                });
+                mod.linkSystemLibrary("vulkan", .{});
+            } else {
+                mod.addCSourceFile(.{
+                    .file = b.path("src/platform/wayland/gles3_renderer.c"),
+                    .flags = &.{"-std=c11"},
+                });
+                mod.addCSourceFile(.{
+                    .file = b.path("src/platform/wayland/multi_surface.c"),
+                    .flags = &.{"-std=c11"},
+                });
+            }
             mod.linkSystemLibrary("freetype", .{});
             mod.linkSystemLibrary("fontconfig", .{});
             mod.linkSystemLibrary("wayland-client", .{});
@@ -57,6 +69,10 @@ fn attachPlatformFontBackend(b: *std.Build, mod: *std.Build.Module, target: std.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const use_vulkan = b.option(bool, "vulkan", "Use Vulkan 2D backend for Linux Wayland multi-surface (default: true)") orelse true;
+
+    const build_opts = b.addOptions();
+    build_opts.addOption(bool, "use_vulkan", use_vulkan);
 
     const dep_sokol = if (target.result.os.tag == .linux)
         b.dependency("sokol", .{
@@ -83,7 +99,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sokol", .module = dep_sokol.module("sokol") },
         },
     });
-    attachPlatformFontBackend(b, ziui_mod, target);
+    ziui_mod.addOptions("build_options", build_opts);
+    attachPlatformFontBackend(b, ziui_mod, target, use_vulkan);
 
     // Demo executable consuming the `ziui` module
     const demo_exe = b.addExecutable(.{

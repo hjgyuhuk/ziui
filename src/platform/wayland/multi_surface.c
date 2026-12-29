@@ -7,8 +7,10 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <wayland-client.h>
+#ifndef ZIUI_USE_VULKAN
 #include <wayland-egl.h>
 #include <EGL/egl.h>
+#endif
 #include <xkbcommon/xkbcommon.h>
 #include "wayland_protocols.h"
 
@@ -25,6 +27,15 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef ZIUI_USE_VULKAN
+extern bool ziui_vk_init(struct wl_display *wl_display);
+extern void ziui_vk_shutdown(void);
+extern bool ziui_vk_surface_create(int32_t id, struct wl_surface *wl_surface, int32_t fb_w, int32_t fb_h);
+extern void ziui_vk_surface_resize(int32_t id, int32_t fb_w, int32_t fb_h);
+extern void ziui_vk_surface_destroy(int32_t id);
+extern bool ziui_vk_set_current_surface(int32_t id);
+#endif
 
 #ifndef EGL_OPENGL_ES3_BIT
 #define EGL_OPENGL_ES3_BIT 0x00000040
@@ -88,8 +99,12 @@ typedef struct {
     struct wp_viewport *viewport;
     struct wp_fractional_scale_v1 *fractional_scale;
     struct wl_callback *frame_cb;
+#ifndef ZIUI_USE_VULKAN
     struct wl_egl_window *egl_window;
     EGLSurface egl_surface;
+#else
+    bool has_vk_surface;
+#endif
     struct wl_buffer *shm_buffer;
     bool shm_buffer_released;
 } ZiuiMsSurface;
@@ -137,9 +152,11 @@ static struct {
     struct xkb_state *xkb_state;
     uint8_t mods;
 
+#ifndef ZIUI_USE_VULKAN
     EGLDisplay egl_display;
     EGLConfig egl_config;
     EGLContext egl_context;
+#endif
 
     ZiuiMsSurface surfaces[ZIUI_MS_MAX_SURFACES];
     int32_t pointer_surface_id;
@@ -194,9 +211,15 @@ static void update_surface_geometry(ZiuiMsSurface *s) {
     } else {
         wl_surface_set_buffer_scale(s->wl_surface, (int32_t)lroundf(s->dpi_scale));
     }
+#ifndef ZIUI_USE_VULKAN
     if (s->egl_window) {
         wl_egl_window_resize(s->egl_window, s->fb_w, s->fb_h, 0, 0);
     }
+#else
+    if (s->has_vk_surface) {
+        ziui_vk_surface_resize(s->id, s->fb_w, s->fb_h);
+    }
+#endif
     if (changed) {
         s->needs_redraw = true;
         ZiuiMsEvent ev = {0};
@@ -772,6 +795,7 @@ bool ziui_ms_init(void) {
 
     if (!g_ms.compositor || !g_ms.xdg_wm_base) goto fail;
 
+#ifndef ZIUI_USE_VULKAN
     g_ms.egl_display = eglGetDisplay((EGLNativeDisplayType)g_ms.display);
     if (g_ms.egl_display == EGL_NO_DISPLAY) goto fail;
     if (!eglInitialize(g_ms.egl_display, NULL, NULL)) {
@@ -800,6 +824,9 @@ bool ziui_ms_init(void) {
     };
     g_ms.egl_context = eglCreateContext(g_ms.egl_display, g_ms.egl_config, EGL_NO_CONTEXT, ctx_attribs);
     if (g_ms.egl_context == EGL_NO_CONTEXT) goto fail;
+#else
+    if (!ziui_vk_init(g_ms.display)) goto fail;
+#endif
 
     g_ms.initialized = true;
     return true;
@@ -834,6 +861,7 @@ void ziui_ms_destroy_surface(int32_t id) {
     }
 
     if (s->frame_cb) wl_callback_destroy(s->frame_cb);
+#ifndef ZIUI_USE_VULKAN
     if (s->egl_surface != EGL_NO_SURFACE) {
         if (eglGetCurrentSurface(EGL_DRAW) == s->egl_surface ||
             eglGetCurrentSurface(EGL_READ) == s->egl_surface)
@@ -843,6 +871,12 @@ void ziui_ms_destroy_surface(int32_t id) {
         eglDestroySurface(g_ms.egl_display, s->egl_surface);
     }
     if (s->egl_window) wl_egl_window_destroy(s->egl_window);
+#else
+    if (s->has_vk_surface) {
+        ziui_vk_surface_destroy(id);
+        s->has_vk_surface = false;
+    }
+#endif
     if (s->shm_buffer) wl_buffer_destroy(s->shm_buffer);
     if (s->decoration) zxdg_toplevel_decoration_v1_destroy(s->decoration);
     if (s->xdg_toplevel) xdg_toplevel_destroy(s->xdg_toplevel);
@@ -859,11 +893,15 @@ void ziui_ms_shutdown(void) {
     for (int i = 0; i < ZIUI_MS_MAX_SURFACES; ++i) {
         if (g_ms.surfaces[i].in_use) ziui_ms_destroy_surface(i);
     }
+#ifndef ZIUI_USE_VULKAN
     if (g_ms.egl_display != EGL_NO_DISPLAY) {
         eglMakeCurrent(g_ms.egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (g_ms.egl_context != EGL_NO_CONTEXT) eglDestroyContext(g_ms.egl_display, g_ms.egl_context);
         eglTerminate(g_ms.egl_display);
     }
+#else
+    ziui_vk_shutdown();
+#endif
     if (g_ms.text_input) zwp_text_input_v3_destroy(g_ms.text_input);
     if (g_ms.cursor_shape_dev) wp_cursor_shape_device_v1_destroy(g_ms.cursor_shape_dev);
     if (g_ms.pointer) wl_pointer_destroy(g_ms.pointer);
@@ -935,12 +973,20 @@ int32_t ziui_ms_create_window(const char *title, int32_t width, int32_t height, 
         zxdg_toplevel_decoration_v1_set_mode(s->decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
     }
 
+#ifndef ZIUI_USE_VULKAN
     s->egl_window = wl_egl_window_create(s->wl_surface, s->fb_w, s->fb_h);
     s->egl_surface = eglCreateWindowSurface(g_ms.egl_display, g_ms.egl_config, (EGLNativeWindowType)s->egl_window, NULL);
     if (s->egl_surface == EGL_NO_SURFACE) {
         ziui_ms_destroy_surface(id);
         return -1;
     }
+#else
+    if (!ziui_vk_surface_create(id, s->wl_surface, s->fb_w, s->fb_h)) {
+        ziui_ms_destroy_surface(id);
+        return -1;
+    }
+    s->has_vk_surface = true;
+#endif
 
     wl_surface_commit(s->wl_surface);
     wl_display_roundtrip(g_ms.display);
@@ -997,12 +1043,20 @@ int32_t ziui_ms_create_shell_surface(int32_t width, int32_t height, bool transpa
         wp_fractional_scale_v1_add_listener(s->fractional_scale, &k_frac_scale_listener, s);
     }
 
+#ifndef ZIUI_USE_VULKAN
     s->egl_window = wl_egl_window_create(s->wl_surface, s->fb_w, s->fb_h);
     s->egl_surface = eglCreateWindowSurface(g_ms.egl_display, g_ms.egl_config, (EGLNativeWindowType)s->egl_window, NULL);
     if (s->egl_surface == EGL_NO_SURFACE) {
         ziui_ms_destroy_surface(id);
         return -1;
     }
+#else
+    if (!ziui_vk_surface_create(id, s->wl_surface, s->fb_w, s->fb_h)) {
+        ziui_ms_destroy_surface(id);
+        return -1;
+    }
+    s->has_vk_surface = true;
+#endif
     return id;
 }
 
@@ -1166,6 +1220,26 @@ bool ziui_ms_commit_shm_xrgb(int32_t id, int32_t logical_w, int32_t logical_h, i
     return true;
 }
 
+void ziui_ms_set_shm_viewport(int32_t id, int32_t logical_w, int32_t logical_h) {
+    if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return;
+    ZiuiMsSurface *s = &g_ms.surfaces[id];
+    if (!s->in_use || !s->wl_surface || !s->shm_buffer) return;
+    if (logical_w < 1) logical_w = 1;
+    if (logical_h < 1) logical_h = 1;
+    s->logical_w = logical_w;
+    s->logical_h = logical_h;
+    if (s->viewport) {
+        wp_viewport_set_destination(s->viewport, logical_w, logical_h);
+    }
+    struct wl_region *opaque = wl_compositor_create_region(g_ms.compositor);
+    if (opaque) {
+        wl_region_add(opaque, 0, 0, logical_w, logical_h);
+        wl_surface_set_opaque_region(s->wl_surface, opaque);
+        wl_region_destroy(opaque);
+    }
+    wl_surface_commit(s->wl_surface);
+}
+
 /* Creates a 4-byte 1x1 transparent wl_shm surface stretched via wp_viewporter for click-outside dismissal. */
 int32_t ziui_ms_create_backdrop_surface(int32_t logical_w, int32_t logical_h) {
     if (!g_ms.initialized || !g_ms.shm || !g_ms.viewporter) return -1;
@@ -1250,17 +1324,47 @@ void ziui_ms_resize_surface(int32_t id, int32_t logical_w, int32_t logical_h) {
 bool ziui_ms_make_current(int32_t id) {
     if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return false;
     ZiuiMsSurface *s = &g_ms.surfaces[id];
+#ifndef ZIUI_USE_VULKAN
     if (!s->in_use || s->egl_surface == EGL_NO_SURFACE) return false;
     if (!eglMakeCurrent(g_ms.egl_display, s->egl_surface, s->egl_surface, g_ms.egl_context)) {
         return false;
     }
     eglSwapInterval(g_ms.egl_display, 0);
     return true;
+#else
+    if (!s->in_use || !s->has_vk_surface) return false;
+    return ziui_vk_set_current_surface(id);
+#endif
+}
+
+void ziui_ms_prepare_present(int32_t id) {
+    if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return;
+    ZiuiMsSurface *s = &g_ms.surfaces[id];
+    if (!s->in_use || !s->wl_surface) return;
+    if (!s->frame_cb) {
+        s->frame_cb = wl_surface_frame(s->wl_surface);
+        wl_callback_add_listener(s->frame_cb, &k_frame_listener, s);
+        s->frame_pending = true;
+    }
+    s->needs_redraw = false;
+}
+
+void ziui_ms_cancel_present(int32_t id) {
+    if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return;
+    ZiuiMsSurface *s = &g_ms.surfaces[id];
+    if (!s->in_use) return;
+    if (s->frame_cb) {
+        wl_callback_destroy(s->frame_cb);
+        s->frame_cb = NULL;
+    }
+    s->frame_pending = false;
+    s->needs_redraw = true;
 }
 
 void ziui_ms_swap(int32_t id) {
     if (id < 0 || id >= ZIUI_MS_MAX_SURFACES) return;
     ZiuiMsSurface *s = &g_ms.surfaces[id];
+#ifndef ZIUI_USE_VULKAN
     if (!s->in_use || s->egl_surface == EGL_NO_SURFACE) return;
 
     if (!s->frame_cb) {
@@ -1270,6 +1374,9 @@ void ziui_ms_swap(int32_t id) {
     }
     s->needs_redraw = false;
     eglSwapBuffers(g_ms.egl_display, s->egl_surface);
+#else
+    (void)s;
+#endif
 }
 
 void ziui_ms_set_input_region(int32_t id, int32_t x, int32_t y, int32_t w, int32_t h) {
